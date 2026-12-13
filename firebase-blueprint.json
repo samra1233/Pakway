@@ -1,0 +1,606 @@
+{
+  "entities": {
+    "Article": {
+      "title": "Article",
+      "description": "Admin-managed sourcing article displayed on the PakWay landing page and customer request portal.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique article identifier.",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shopName": {
+          "type": "string",
+          "description": "Article display title.",
+          "minLength": 2,
+          "maxLength": 200
+        },
+        "articleName": {
+          "type": "string",
+          "description": "Article code, tag, or specification summary.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "description": "Article category.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "description": "Detailed article description.",
+          "minLength": 1,
+          "maxLength": 1500
+        },
+        "city": {
+          "type": "string",
+          "description": "Lahore sourcing market or city.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "pricePKR": {
+          "type": "string",
+          "description": "Starting price in PKR.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "priceUSD": {
+          "type": "string",
+          "description": "Approximate price in USD/GBP.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "rating": {
+          "type": "string",
+          "description": "Article rating string.",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Local asset path or compressed image data URL.",
+          "minLength": 1,
+          "maxLength": 400000
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Display label for when the article was listed.",
+          "maxLength": 80
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp."
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "shopName",
+        "articleName",
+        "category",
+        "description",
+        "city",
+        "pricePKR",
+        "priceUSD",
+        "rating",
+        "imageUrl",
+        "serverCreatedAt",
+        "serverUpdatedAt"
+      ]
+    },
+    "RiderFeeSetting": {
+      "title": "RiderFeeSetting",
+      "description": "Admin-configured regular and extra full-day rider service fees.",
+      "type": "object",
+      "properties": {
+        "regularPerOrderFeeUSD": {
+          "type": "number",
+          "description": "Fixed USD fee for single-product orders."
+        },
+        "extraFullDayFeeUSD": {
+          "type": "number",
+          "description": "Fixed USD fee for multi-product orders."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Display label of last fee update.",
+          "maxLength": 80
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated update timestamp."
+        }
+      },
+      "required": [
+        "regularPerOrderFeeUSD",
+        "extraFullDayFeeUSD",
+        "serverUpdatedAt"
+      ]
+    },
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public-safe user profile without PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID.",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Application role assigned at signup.",
+          "enum": ["buyer", "rider", "admin"]
+        },
+        "fullName": {
+          "type": "string",
+          "description": "User display name.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "country": {
+          "type": "string",
+          "description": "User country.",
+          "maxLength": 80
+        },
+        "city": {
+          "type": "string",
+          "description": "User city or rider hub.",
+          "maxLength": 100
+        },
+        "verificationStatus": {
+          "type": "string",
+          "description": "Account verification status.",
+          "maxLength": 60
+        },
+        "profileCompleted": {
+          "type": "boolean",
+          "description": "Whether the user has completed their profile details for verification."
+        },
+        "sessionStatus": {
+          "type": "string",
+          "description": "Live user session presence status.",
+          "enum": ["online", "offline"]
+        },
+        "activePortal": {
+          "type": "string",
+          "description": "Most recent active portal role.",
+          "enum": ["buyer", "rider", "admin"]
+        },
+        "lastActivityAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest login, logout, or activity."
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp."
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated update timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "role",
+        "fullName",
+        "verificationStatus",
+        "serverCreatedAt",
+        "serverUpdatedAt"
+      ]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Strictly owner-and-admin-only PII for user contact and delivery details.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID.",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address.",
+          "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "description": "User phone or WhatsApp number.",
+          "maxLength": 40
+        },
+        "shippingAddress": {
+          "type": "string",
+          "description": "Formatted overseas delivery address.",
+          "maxLength": 400
+        },
+        "streetAddress": {
+          "type": "string",
+          "description": "Street address.",
+          "maxLength": 250
+        },
+        "aptSuite": {
+          "type": "string",
+          "description": "Apartment or suite number.",
+          "maxLength": 100
+        },
+        "stateProvince": {
+          "type": "string",
+          "description": "State or province.",
+          "maxLength": 100
+        },
+        "postalCode": {
+          "type": "string",
+          "description": "Postal or ZIP code.",
+          "maxLength": 40
+        },
+        "idDocumentName": {
+          "type": "string",
+          "description": "Uploaded identity verification document filename.",
+          "maxLength": 200
+        },
+        "idDocumentUrl": {
+          "type": "string",
+          "description": "Compressed identity verification document preview data URL.",
+          "maxLength": 300000
+        },
+        "vehicleType": {
+          "type": "string",
+          "description": "Rider vehicle type.",
+          "maxLength": 30
+        },
+        "vehicleModel": {
+          "type": "string",
+          "description": "Rider vehicle model.",
+          "maxLength": 100
+        },
+        "registrationPlate": {
+          "type": "string",
+          "description": "Rider vehicle registration plate.",
+          "maxLength": 40
+        },
+        "cnicNumber": {
+          "type": "string",
+          "description": "Rider NADRA CNIC number.",
+          "maxLength": 40
+        },
+        "homeAddress": {
+          "type": "string",
+          "description": "Rider home address.",
+          "maxLength": 300
+        },
+        "cnicFrontName": {
+          "type": "string",
+          "description": "CNIC front file name.",
+          "maxLength": 200
+        },
+        "cnicBackName": {
+          "type": "string",
+          "description": "CNIC back file name.",
+          "maxLength": 200
+        },
+        "licenseName": {
+          "type": "string",
+          "description": "Driving license file name.",
+          "maxLength": 200
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated update timestamp."
+        }
+      },
+      "required": ["uid", "serverUpdatedAt"]
+    },
+    "SourcingOrder": {
+      "title": "SourcingOrder",
+      "description": "Cross-border sourcing request synced across Buyer, Rider, and Admin portals.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Order ID such as PW-5767.",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buyerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the buyer who created the order.",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Primary requested item title.",
+          "minLength": 2,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "description": "Order specifications and buyer instructions.",
+          "minLength": 2,
+          "maxLength": 2500
+        },
+        "targetMarket": {
+          "type": "string",
+          "description": "Target Lahore market or bazaar.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "quantity": {
+          "type": "number",
+          "description": "Requested item quantity."
+        },
+        "destinationAddress": {
+          "type": "string",
+          "description": "International delivery destination summary.",
+          "minLength": 2,
+          "maxLength": 400
+        },
+        "status": {
+          "type": "string",
+          "description": "Current order lifecycle status.",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "marketplaceOpen": {
+          "type": "boolean",
+          "description": "True only while the order is approved and open in the Rider Marketplace."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Display timestamp string.",
+          "maxLength": 80
+        },
+        "buyerName": {
+          "type": "string",
+          "description": "Buyer display name.",
+          "maxLength": 120
+        },
+        "buyerCountry": {
+          "type": "string",
+          "description": "Buyer destination country.",
+          "maxLength": 80
+        },
+        "assignedRiderUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the locked rider.",
+          "maxLength": 128
+        },
+        "assignedRiderId": {
+          "type": "string",
+          "description": "Rider identifier.",
+          "maxLength": 128
+        },
+        "assignedRiderName": {
+          "type": "string",
+          "description": "Assigned rider name.",
+          "maxLength": 120
+        },
+        "assignedRiderCity": {
+          "type": "string",
+          "description": "Assigned rider hub city.",
+          "maxLength": 100
+        },
+        "assignedRiderRating": {
+          "type": "number",
+          "description": "Assigned rider rating."
+        },
+        "riderFeeTier": {
+          "type": "string",
+          "description": "Rider service fee tier.",
+          "enum": ["regular-per-order", "extra-full-day"]
+        },
+        "riderQuotedProductPriceUSD": {
+          "type": "number",
+          "description": "Locked product price finalized by rider."
+        },
+        "productPriceFinalizedByCustomer": {
+          "type": "boolean",
+          "description": "Whether buyer confirmed the quoted deal."
+        },
+        "productAmountUSD": {
+          "type": "number",
+          "description": "Product amount in USD."
+        },
+        "riderServiceFeeUSD": {
+          "type": "number",
+          "description": "Rider fee in USD."
+        },
+        "pakwayServiceFeeUSD": {
+          "type": "number",
+          "description": "5% PakWay fee in USD."
+        },
+        "proposedPriceUSD": {
+          "type": "number",
+          "description": "Total proposed price in USD."
+        },
+        "lockedPriceUSD": {
+          "type": "number",
+          "description": "Total locked deal amount in USD."
+        },
+        "lockedPricePKR": {
+          "type": "number",
+          "description": "Total locked deal amount in PKR."
+        },
+        "paymentSuccess": {
+          "type": "boolean",
+          "description": "True once payment screenshot is verified."
+        },
+        "bankRefNumber": {
+          "type": "string",
+          "description": "Bank transfer reference number.",
+          "maxLength": 120
+        },
+        "trackingNumber": {
+          "type": "string",
+          "description": "NexGen Worldwide Logistic Services AWB tracking number.",
+          "maxLength": 80
+        },
+        "dispatchedAt": {
+          "type": "string",
+          "description": "Dispatch timestamp summary.",
+          "maxLength": 120
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list of sourcing product items."
+        },
+        "declinedRiderIds": {
+          "type": "array",
+          "description": "Bounded list of rider IDs where deal was not made."
+        },
+        "declinedRiderNames": {
+          "type": "array",
+          "description": "Bounded list of rider names where deal was not made."
+        },
+        "chatMessages": {
+          "type": "array",
+          "description": "Bounded list of buyer-rider deal chat messages."
+        },
+        "priceScamIssue": {
+          "type": "object",
+          "description": "Dispute metadata if buyer reports a scam price."
+        },
+        "deliveryDetails": {
+          "type": "object",
+          "description": "Structured overseas delivery address object."
+        },
+        "sourceImage": {
+          "type": "object",
+          "description": "Compressed reference photo uploaded by buyer."
+        },
+        "paymentScreenshot": {
+          "type": "object",
+          "description": "Compressed bank transfer screenshot uploaded by buyer."
+        },
+        "depositSlip": {
+          "type": "object",
+          "description": "Legacy deposit slip alias uploaded by buyer."
+        },
+        "purchaseReceipt": {
+          "type": "object",
+          "description": "Compressed purchase receipt uploaded by rider."
+        },
+        "refLinkOrImage": {
+          "type": "string",
+          "description": "Optional reference URL.",
+          "maxLength": 500
+        },
+        "priceKnown": {
+          "type": "boolean",
+          "description": "Whether buyer estimated a price."
+        },
+        "estimatedPriceUSD": {
+          "type": "number",
+          "description": "Optional estimated price in USD."
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp."
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "buyerUid",
+        "title",
+        "description",
+        "targetMarket",
+        "quantity",
+        "destinationAddress",
+        "status",
+        "marketplaceOpen",
+        "serverCreatedAt",
+        "serverUpdatedAt"
+      ]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Admin role assignment document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Admin Firebase UID.",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified admin email address.",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "description": "Role name.",
+          "enum": ["admin"]
+        }
+      },
+      "required": ["uid", "email", "role"]
+    }
+  },
+  "firestore": {
+    "/articles/{articleId}": {
+      "schema": {
+        "$ref": "#/entities/Article"
+      },
+      "description": "Public catalog of admin-verified sourcing articles."
+    },
+    "/settings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/RiderFeeSetting"
+      },
+      "description": "Global platform configuration such as riderFeeConfig."
+    },
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserPublic"
+      },
+      "description": "Public-safe user profile documents."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": {
+        "$ref": "#/entities/UserPrivate"
+      },
+      "description": "Owner-and-admin-only private PII subcollection."
+    },
+    "/orders/{orderId}": {
+      "schema": {
+        "$ref": "#/entities/SourcingOrder"
+      },
+      "description": "Cross-border sourcing orders synced across Buyer, Rider, and Admin portals."
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminMember"
+      },
+      "description": "Verified administrator role documents."
+    }
+  }
+}

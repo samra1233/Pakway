@@ -1,0 +1,780 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Primitive Helpers
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdminEmail() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'samra20020413@gmail.com' ||
+        request.auth.token.email == 'samrarazzaq13@gmail.com'
+      );
+    }
+
+    function isAdmin() {
+      return isAdminEmail() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isApprovedBuyer() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verificationStatus == 'Verified Buyer';
+    }
+
+    function isApprovedRider() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verificationStatus == 'KYC Verified';
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidArticle(data) {
+      return data.keys().hasAll([
+          'id', 'shopName', 'articleName', 'category', 'description',
+          'city', 'pricePKR', 'priceUSD', 'rating', 'imageUrl',
+          'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'shopName', 'articleName', 'category', 'description',
+          'city', 'pricePKR', 'priceUSD', 'rating', 'imageUrl',
+          'createdAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && isValidId(data.id)
+        && data.shopName is string && data.shopName.size() >= 2 && data.shopName.size() <= 200
+        && data.articleName is string && data.articleName.size() >= 1 && data.articleName.size() <= 200
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 120
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 1500
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+        && data.pricePKR is string && data.pricePKR.size() >= 1 && data.pricePKR.size() <= 60
+        && data.priceUSD is string && data.priceUSD.size() >= 1 && data.priceUSD.size() <= 60
+        && data.rating is string && data.rating.size() >= 1 && data.rating.size() <= 20
+        && data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 400000
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 80))
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidRiderFeeSetting(data) {
+      return data.keys().hasAll(['regularPerOrderFeeUSD', 'extraFullDayFeeUSD', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['regularPerOrderFeeUSD', 'extraFullDayFeeUSD', 'updatedAt', 'serverUpdatedAt'])
+        && data.regularPerOrderFeeUSD is number && data.regularPerOrderFeeUSD >= 0 && data.regularPerOrderFeeUSD <= 5000
+        && data.extraFullDayFeeUSD is number && data.extraFullDayFeeUSD >= 0 && data.extraFullDayFeeUSD <= 5000
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 80))
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidCatalogMeta(data) {
+      return data.keys().hasAll(['articlesSeeded', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['articlesSeeded', 'serverUpdatedAt'])
+        && data.articlesSeeded is bool
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['id', 'uid', 'role', 'action', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['id', 'uid', 'userEmail', 'userName', 'role', 'action', 'summary', 'targetId', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.uid)
+        && (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 160))
+        && (!('userName' in data) || (data.userName is string && data.userName.size() <= 120))
+        && data.role in ['buyer', 'rider', 'admin']
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 64
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300
+        && (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserPublic(data) {
+      return data.keys().hasAll(['uid', 'role', 'fullName', 'verificationStatus', 'serverCreatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'role', 'fullName', 'country', 'city', 'verificationStatus', 'profileCompleted',
+          'sessionStatus', 'activePortal', 'lastActivityAt',
+          'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.role in ['buyer', 'rider', 'admin']
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && (!('country' in data) || (data.country is string && data.country.size() <= 80))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 100))
+        && data.verificationStatus is string && data.verificationStatus.size() >= 2 && data.verificationStatus.size() <= 60
+        && (!('profileCompleted' in data) || data.profileCompleted is bool)
+        && (!('sessionStatus' in data) || (data.sessionStatus in ['online', 'offline']))
+        && (!('activePortal' in data) || (data.activePortal in ['buyer', 'rider', 'admin']))
+        && (!('lastActivityAt' in data) || data.lastActivityAt is timestamp)
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['uid', 'serverUpdatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'email', 'phone', 'shippingAddress', 'streetAddress', 'aptSuite',
+          'stateProvince', 'postalCode', 'idDocumentName', 'idDocumentUrl',
+          'vehicleType', 'vehicleModel', 'registrationPlate', 'cnicNumber',
+          'homeAddress', 'cnicFrontName', 'cnicBackName', 'licenseName',
+          'serverUpdatedAt'
+        ])
+        && isValidId(data.uid)
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
+        && (!('shippingAddress' in data) || (data.shippingAddress is string && data.shippingAddress.size() <= 400))
+        && (!('streetAddress' in data) || (data.streetAddress is string && data.streetAddress.size() <= 250))
+        && (!('aptSuite' in data) || (data.aptSuite is string && data.aptSuite.size() <= 100))
+        && (!('stateProvince' in data) || (data.stateProvince is string && data.stateProvince.size() <= 100))
+        && (!('postalCode' in data) || (data.postalCode is string && data.postalCode.size() <= 40))
+        && (!('idDocumentName' in data) || (data.idDocumentName is string && data.idDocumentName.size() <= 200))
+        && (!('idDocumentUrl' in data) || (data.idDocumentUrl is string && data.idDocumentUrl.size() <= 300000))
+        && (!('vehicleType' in data) || (data.vehicleType is string && data.vehicleType.size() <= 30))
+        && (!('vehicleModel' in data) || (data.vehicleModel is string && data.vehicleModel.size() <= 100))
+        && (!('registrationPlate' in data) || (data.registrationPlate is string && data.registrationPlate.size() <= 40))
+        && (!('cnicNumber' in data) || (data.cnicNumber is string && data.cnicNumber.size() <= 40))
+        && (!('homeAddress' in data) || (data.homeAddress is string && data.homeAddress.size() <= 300))
+        && (!('cnicFrontName' in data) || (data.cnicFrontName is string && data.cnicFrontName.size() <= 200))
+        && (!('cnicBackName' in data) || (data.cnicBackName is string && data.cnicBackName.size() <= 200))
+        && (!('licenseName' in data) || (data.licenseName is string && data.licenseName.size() <= 200))
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidOrderStatus(status) {
+      return status in [
+        'Pending Admin Review',
+        'Approved - Live in Rider Marketplace',
+        'In Chat & Price Negotiation',
+        'Price Scam Issue - Transferred to Admin',
+        'Deal Locked - Awaiting Bank Deposit',
+        'Payment SS Uploaded - Pending Admin Verification',
+        'Payment Verified - Proceed with Purchase & Dispatch',
+        'Vendor Details Sent to Admin',
+        'Product Funds Confirmed',
+        'Purchased - Awaiting PakWay House Handover',
+        'Submitted to PakWay House',
+        'Purchased & In Transit via GENX',
+        'Delivered',
+        'Rejected by Admin',
+        'Payment Rejected by Admin',
+        'Payment Verified - Ready to Purchase & Ship'
+      ];
+    }
+
+    function isTerminalOrderStatus(status) {
+      return status in ['Delivered', 'Rejected by Admin'];
+    }
+
+    function isValidSourcingOrder(data) {
+      return data.keys().hasAll([
+          'id', 'buyerUid', 'title', 'description', 'targetMarket',
+          'quantity', 'destinationAddress', 'status', 'marketplaceOpen',
+          'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'buyerUid', 'title', 'description', 'targetMarket', 'quantity',
+          'refLinkOrImage', 'sourceImage', 'destinationAddress', 'deliveryDetails',
+          'buyerName', 'buyerCountry', 'status', 'marketplaceOpen', 'createdAt',
+          'items', 'priceKnown', 'estimatedPriceUSD',
+          'assignedRiderUid', 'assignedRiderId', 'assignedRiderName',
+          'assignedRiderCity', 'assignedRiderRating',
+          'declinedRiderIds', 'declinedRiderNames', 'riderFeeTier',
+          'riderQuotedProductPriceUSD', 'productPriceFinalizedByCustomer',
+          'productAmountUSD', 'riderServiceFeeUSD', 'pakwayServiceFeeUSD',
+          'proposedPriceUSD', 'lockedPriceUSD', 'lockedPricePKR',
+          'priceScamIssue', 'chatMessages', 'paymentScreenshot', 'depositSlip',
+          'bankRefNumber', 'paymentSuccess', 'paymentMethod', 'stripePaymentIntentId',
+          'stripePaymentStatus', 'stripeCardBrand', 'stripeCardLast4', 'stripeReceiptUrl',
+          'purchaseReceipt', 'trackingNumber', 'dispatchedAt', 'pakwaySubmittedAt', 'vendorPaidBy', 'vendorPaidAt', 'withdrawal',
+          'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.buyerUid)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 200
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 2500
+        && data.targetMarket is string && data.targetMarket.size() >= 2 && data.targetMarket.size() <= 120
+        && data.quantity is number && data.quantity >= 1 && data.quantity <= 1000
+        && data.destinationAddress is string && data.destinationAddress.size() >= 2 && data.destinationAddress.size() <= 400
+        && isValidOrderStatus(data.status)
+        && data.marketplaceOpen is bool
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 80))
+        && (!('refLinkOrImage' in data) || (data.refLinkOrImage is string && data.refLinkOrImage.size() <= 500))
+        && (!('sourceImage' in data) || data.sourceImage is map)
+        && (!('deliveryDetails' in data) || data.deliveryDetails is map)
+        && (!('buyerName' in data) || (data.buyerName is string && data.buyerName.size() <= 120))
+        && (!('buyerCountry' in data) || (data.buyerCountry is string && data.buyerCountry.size() <= 80))
+        && (!('items' in data) || (data.items is list && data.items.size() <= 25 && (data.items.size() == 0 || data.items[0] is map)))
+        && (!('priceKnown' in data) || data.priceKnown is bool)
+        && (!('estimatedPriceUSD' in data) || (data.estimatedPriceUSD is number && data.estimatedPriceUSD >= 0 && data.estimatedPriceUSD <= 1000000))
+        && (!('assignedRiderUid' in data) || (isValidId(data.assignedRiderUid)))
+        && (!('assignedRiderId' in data) || (data.assignedRiderId is string && data.assignedRiderId.size() <= 128))
+        && (!('assignedRiderName' in data) || (data.assignedRiderName is string && data.assignedRiderName.size() <= 120))
+        && (!('assignedRiderCity' in data) || (data.assignedRiderCity is string && data.assignedRiderCity.size() <= 100))
+        && (!('assignedRiderRating' in data) || (data.assignedRiderRating is number && data.assignedRiderRating >= 0 && data.assignedRiderRating <= 5))
+        && (!('declinedRiderIds' in data) || (data.declinedRiderIds is list && (data.declinedRiderIds.size() == 0 || data.declinedRiderIds[0] is string)))
+        && (!('declinedRiderNames' in data) || (data.declinedRiderNames is list && data.declinedRiderNames.size() <= 25 && (data.declinedRiderNames.size() == 0 || data.declinedRiderNames[0] is string)))
+        && (!('riderFeeTier' in data) || (data.riderFeeTier in ['regular-per-order', 'extra-full-day']))
+        && (!('riderQuotedProductPriceUSD' in data) || (data.riderQuotedProductPriceUSD is number && data.riderQuotedProductPriceUSD >= 0 && data.riderQuotedProductPriceUSD <= 1000000))
+        && (!('productPriceFinalizedByCustomer' in data) || data.productPriceFinalizedByCustomer is bool)
+        && (!('productAmountUSD' in data) || (data.productAmountUSD is number && data.productAmountUSD >= 0 && data.productAmountUSD <= 1000000))
+        && (!('riderServiceFeeUSD' in data) || (data.riderServiceFeeUSD is number && data.riderServiceFeeUSD >= 0 && data.riderServiceFeeUSD <= 10000))
+        && (!('pakwayServiceFeeUSD' in data) || (data.pakwayServiceFeeUSD is number && data.pakwayServiceFeeUSD >= 0 && data.pakwayServiceFeeUSD <= 100000))
+        && (!('proposedPriceUSD' in data) || (data.proposedPriceUSD is number && data.proposedPriceUSD >= 0 && data.proposedPriceUSD <= 1200000))
+        && (!('lockedPriceUSD' in data) || (data.lockedPriceUSD is number && data.lockedPriceUSD >= 0 && data.lockedPriceUSD <= 1200000))
+        && (!('lockedPricePKR' in data) || (data.lockedPricePKR is number && data.lockedPricePKR >= 0 && data.lockedPricePKR <= 400000000))
+        && (!('priceScamIssue' in data) || data.priceScamIssue is map)
+        && (!('chatMessages' in data) || (data.chatMessages is list && data.chatMessages.size() <= 150 && (data.chatMessages.size() == 0 || data.chatMessages[0] is map)))
+        && (!('paymentScreenshot' in data) || data.paymentScreenshot is map)
+        && (!('depositSlip' in data) || data.depositSlip is map)
+        && (!('bankRefNumber' in data) || (data.bankRefNumber is string && data.bankRefNumber.size() <= 120))
+        && (!('paymentSuccess' in data) || data.paymentSuccess is bool)
+        && (!('paymentMethod' in data) || (data.paymentMethod in ['bank', 'stripe']))
+        && (!('stripePaymentIntentId' in data) || (data.stripePaymentIntentId is string && data.stripePaymentIntentId.matches('^pi_[A-Za-z0-9_]{6,120}$')))
+        && (!('stripePaymentStatus' in data) || (data.stripePaymentStatus is string && data.stripePaymentStatus.size() <= 60))
+        && (!('stripeCardBrand' in data) || (data.stripeCardBrand is string && data.stripeCardBrand.size() <= 40))
+        && (!('stripeCardLast4' in data) || (data.stripeCardLast4 is string && data.stripeCardLast4.size() <= 8))
+        && (!('stripeReceiptUrl' in data) || (data.stripeReceiptUrl is string && data.stripeReceiptUrl.size() <= 500))
+        && (!('purchaseReceipt' in data) || data.purchaseReceipt is map)
+        && (!('trackingNumber' in data) || (data.trackingNumber is string && data.trackingNumber.size() <= 80))
+        && (!('dispatchedAt' in data) || (data.dispatchedAt is string && data.dispatchedAt.size() <= 120))
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Action Helpers for Sourcing Orders
+    // -------------------------------------------------------------------------
+    function isBuyerNegotiationChatOrReportAction() {
+      return existing().buyerUid == request.auth.uid
+        && existing().get('assignedRiderUid', '') != ''
+        && existing().status in ['In Chat & Price Negotiation', 'Quote Received - Action Required', 'Deal Locked - Awaiting Bank Deposit']
+        && ((incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['chatMessages', 'serverUpdatedAt'])) ||
+          (existing().status in ['In Chat & Price Negotiation', 'Quote Received - Action Required'] &&
+            incoming().status == 'Price Scam Issue - Transferred to Admin' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'productPriceFinalizedByCustomer', 'lockedPriceUSD', 'lockedPricePKR',
+              'priceScamIssue', 'declinedRiderNames', 'chatMessages', 'serverUpdatedAt'
+            ])));
+    }
+
+    function confirmationRiderFeeCents(tier) {
+      let settings = /databases/$(database)/documents/settings/riderFeeConfig;
+      return tier == 'extra-full-day'
+        ? (exists(settings) ? math.round(get(settings).data.get('extraFullDayFeeUSD', 35) * 100) : 3500)
+        : (exists(settings) ? math.round(get(settings).data.get('regularPerOrderFeeUSD', 15) * 100) : 1500);
+    }
+
+    function isBuyerDealConfirmationAction() {
+      let price = existing().get('riderQuotedProductPriceUSD', 0);
+      let items = existing().get('items', []);
+      let tier = items.size() > 1 ||
+        (items.size() == 0 && existing().get('riderFeeTier', '') == 'extra-full-day')
+        ? 'extra-full-day' : 'regular-per-order';
+      let riderCents = confirmationRiderFeeCents(tier);
+      let subtotalCents = math.round(price * 100) + riderCents;
+      let platformCents = math.round(subtotalCents / 20.0);
+      let totalCents = subtotalCents + platformCents;
+      return existing().buyerUid == request.auth.uid
+        && existing().get('assignedRiderUid', '') != ''
+        && existing().status in ['In Chat & Price Negotiation', 'Quote Received - Action Required']
+        && existing().get('marketplaceOpen', false) == false
+        && price is number && price > 0 && price <= 1000000
+        && incoming().status == 'Deal Locked - Awaiting Bank Deposit'
+        && incoming().riderFeeTier == tier
+        && incoming().productPriceFinalizedByCustomer == true
+        && incoming().productAmountUSD == price
+        && incoming().riderServiceFeeUSD == riderCents / 100.0
+        && incoming().pakwayServiceFeeUSD == platformCents / 100.0
+        && incoming().proposedPriceUSD == totalCents / 100.0
+        && incoming().lockedPriceUSD == incoming().proposedPriceUSD
+        && incoming().lockedPricePKR == math.round(totalCents * 278 / 100.0)
+        && incoming().serverUpdatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'riderFeeTier', 'productPriceFinalizedByCustomer', 'productAmountUSD',
+          'riderServiceFeeUSD', 'pakwayServiceFeeUSD', 'proposedPriceUSD', 'lockedPriceUSD',
+          'lockedPricePKR', 'serverUpdatedAt'
+        ]);
+    }
+
+    function isBuyerReleaseRiderAction() {
+      return existing().buyerUid == request.auth.uid
+        && existing().status in ['In Chat & Price Negotiation', 'Quote Received - Action Required']
+        && existing().get('assignedRiderUid', '') != ''
+        && incoming().status == 'Approved - Live in Rider Marketplace'
+        && incoming().marketplaceOpen == true
+        && !incoming().keys().hasAny([
+          'assignedRiderUid', 'assignedRiderId', 'assignedRiderName', 'assignedRiderCity',
+          'assignedRiderRating', 'riderQuotedProductPriceUSD', 'productAmountUSD',
+          'proposedPriceUSD', 'lockedPriceUSD', 'lockedPricePKR'
+        ])
+        && incoming().declinedRiderIds.hasAll(existing().get('declinedRiderIds', []))
+        && existing().assignedRiderUid in incoming().declinedRiderIds
+        && incoming().productPriceFinalizedByCustomer == false
+        && incoming().chatMessages == []
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'marketplaceOpen', 'assignedRiderUid', 'assignedRiderId',
+          'assignedRiderName', 'assignedRiderCity', 'assignedRiderRating',
+          'declinedRiderIds', 'declinedRiderNames', 'riderQuotedProductPriceUSD',
+          'productPriceFinalizedByCustomer', 'productAmountUSD', 'proposedPriceUSD',
+          'lockedPriceUSD', 'lockedPricePKR', 'chatMessages', 'serverUpdatedAt'
+        ]);
+    }
+
+    function isDepositProof(proof) {
+      return proof is map
+        && proof.keys().hasAll(['name', 'size', 'type', 'dataUrl', 'uploadedAt'])
+        && proof.keys().hasOnly(['name', 'size', 'type', 'dataUrl', 'uploadedAt'])
+        && proof.name is string && proof.name.size() > 0 && proof.name.size() <= 260
+        && proof.size is int && proof.size > 0
+        && proof.type in ['image/jpeg', 'image/png', 'image/webp']
+        && proof.dataUrl is string && proof.dataUrl.size() <= 300000
+        && proof.dataUrl.matches('data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+')
+        && proof.uploadedAt is string && proof.uploadedAt.size() <= 120;
+    }
+
+    function isBuyerPaymentUploadAction() {
+      return existing().buyerUid == request.auth.uid
+        && existing().get('assignedRiderUid', '') != ''
+        && existing().get('lockedPriceUSD', 0) > 0
+        && existing().status in [
+          'Deal Locked - Awaiting Bank Deposit',
+          'Deal Done - Awaiting Payment',
+          'Payment Rejected by Admin'
+        ]
+        && incoming().status == 'Payment SS Uploaded - Pending Admin Verification'
+        && existing().get('marketplaceOpen', false) == false
+        && incoming().paymentSuccess == false
+        && isDepositProof(incoming().paymentScreenshot)
+        && incoming().serverUpdatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'paymentScreenshot', 'paymentSuccess', 'bankRefNumber',
+          'paymentMethod', 'stripePaymentIntentId', 'stripePaymentStatus',
+          'stripeCardBrand', 'stripeCardLast4', 'stripeReceiptUrl', 'serverUpdatedAt'
+        ]);
+    }
+
+    function isAdminPaymentReviewAction() {
+      let verified = incoming().status == 'Payment Verified - Proceed with Purchase & Dispatch';
+      let proof = existing().get('paymentScreenshot', existing().get('depositSlip', {}));
+      return isAdmin() && (
+          existing().status in ['Payment SS Uploaded - Pending Admin Verification', 'Payment Under Admin Review'] ||
+          (verified && existing().status == 'Payment Rejected by Admin'))
+        && (verified || incoming().status == 'Payment Rejected by Admin')
+        && (!verified || (proof is map && proof.get('dataUrl', '') is string &&
+          proof.get('dataUrl', '').size() > 0 && existing().get('lockedPriceUSD', 0) > 0))
+        && incoming().paymentSuccess == verified && incoming().marketplaceOpen == false
+        && incoming().serverUpdatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentSuccess', 'marketplaceOpen', 'serverUpdatedAt']);
+    }
+
+    function isBuyerPostPaymentChatAction() {
+      return existing().buyerUid == request.auth.uid
+        && existing().status in [
+          'Payment SS Uploaded - Pending Admin Verification',
+          'Payment Verified - Proceed with Purchase & Dispatch',
+          'Payment Verified - Ready to Purchase & Ship',
+          'Purchased & In Transit via GENX'
+        ]
+        && incoming().status == existing().status
+        && incoming().marketplaceOpen == false
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'chatMessages', 'serverUpdatedAt'
+        ]);
+    }
+
+    function isBuyerConfirmDeliveryAction() {
+      return existing().buyerUid == request.auth.uid
+        && existing().status in ['Submitted to PakWay House', 'Purchased & In Transit via GENX']
+        && incoming().status == 'Delivered'
+        && incoming().marketplaceOpen == false
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'serverUpdatedAt'
+        ]);
+    }
+
+    function availableAssignment(uid, previousId) {
+      let previous = /databases/$(database)/documents/orders/$(previousId);
+      return !exists(previous) || get(previous).data.get('assignedRiderUid', '') != uid
+        || isTerminalOrderStatus(get(previous).data.status);
+    }
+
+    match /riderAssignments/{uid} {
+      allow create, update: if isOwner(uid) && isApprovedRider()
+        && incoming().keys().hasOnly(['orderId']) && isValidId(incoming().orderId)
+        && (resource == null || availableAssignment(uid, existing().orderId))
+        && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.marketplaceOpen == true
+        && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.assignedRiderUid == uid;
+    }
+
+    function isWithdrawalRequest() {
+      let w = incoming().withdrawal;
+      return isApprovedRider() && existing().assignedRiderUid == request.auth.uid
+        && existing().status == 'Delivered' && !('withdrawal' in existing())
+        && w.keys().hasOnly(['grossCents', 'feeCents', 'netCents', 'status'])
+        && w.status == 'Requested' && w.grossCents is int && w.grossCents > 0
+        && w.grossCents == math.round(existing().riderServiceFeeUSD * 100)
+        && w.feeCents == math.round(w.grossCents / 20.0)
+        && w.netCents == w.grossCents - w.feeCents
+        && incoming().serverUpdatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['withdrawal', 'serverUpdatedAt']);
+    }
+
+    function isRiderClaimAction() {
+      return isApprovedRider()
+        && existing().marketplaceOpen == true
+        && existing().status == 'Approved - Live in Rider Marketplace'
+        && incoming().status == 'In Chat & Price Negotiation'
+        && incoming().marketplaceOpen == false
+        && existing().destinationAddress == 'Private'
+        && getAfter(/databases/$(database)/documents/riderAssignments/$(request.auth.uid)).data.orderId == existing().id
+        && incoming().assignedRiderName is string && incoming().assignedRiderName.size() <= 120
+        && incoming().assignedRiderCity is string && incoming().assignedRiderCity.size() <= 100
+        && incoming().assignedRiderRating is number && incoming().assignedRiderRating >= 0 && incoming().assignedRiderRating <= 5
+        && incoming().serverUpdatedAt == request.time
+        && existing().get('assignedRiderUid', '') == ''
+        && !(request.auth.uid in existing().get('declinedRiderIds', []))
+        && incoming().assignedRiderUid == request.auth.uid
+        && incoming().assignedRiderId == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'marketplaceOpen', 'assignedRiderUid', 'assignedRiderId',
+          'assignedRiderName', 'assignedRiderCity', 'assignedRiderRating', 'serverUpdatedAt'
+        ]);
+    }
+
+    function isRiderPriceLockAction() {
+      let previousQuote = existing().get('riderQuotedProductPriceUSD', 0);
+      let previousAmount = existing().get('productAmountUSD', 0);
+      let price = incoming().get('riderQuotedProductPriceUSD', 0);
+      return isApprovedRider()
+        && existing().get('assignedRiderUid', '') == request.auth.uid
+        && existing().status in ['In Chat & Price Negotiation', 'Quote Received - Action Required']
+        && !(previousQuote is number && previousQuote > 0)
+        && !(existing().get('productPriceFinalizedByCustomer', false) == true
+          && previousAmount is number && previousAmount > 0)
+        && price is number && price > 0 && price <= 1000000
+        && incoming().productAmountUSD == price
+        && incoming().productPriceFinalizedByCustomer == true
+        && incoming().serverUpdatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'riderQuotedProductPriceUSD', 'productAmountUSD',
+          'productPriceFinalizedByCustomer', 'serverUpdatedAt'
+        ]);
+    }
+
+    function isRiderNegotiationChatAction() {
+      return isApprovedRider()
+        && existing().assignedRiderUid == request.auth.uid
+        && existing().status in ['In Chat & Price Negotiation', 'Deal Locked - Awaiting Bank Deposit']
+        && incoming().status == existing().status
+        && incoming().assignedRiderUid == existing().assignedRiderUid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'chatMessages', 'assignedRiderName', 'assignedRiderCity', 'assignedRiderRating',
+          'riderServiceFeeUSD', 'riderFeeTier', 'serverUpdatedAt'
+        ])
+        && (existing().status != 'Deal Locked - Awaiting Bank Deposit' ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'chatMessages', 'assignedRiderName', 'assignedRiderCity', 'assignedRiderRating', 'serverUpdatedAt'
+          ])
+        );
+    }
+
+    function isRiderPurchaseStep() {
+      let fields = incoming().diff(existing()).affectedKeys();
+      let from = existing().status;
+      let to = incoming().status;
+      return existing().get('assignedRiderUid', '') == request.auth.uid && isApprovedRider()
+        && incoming().serverUpdatedAt == request.time && (
+          (from in ['Payment Verified - Proceed with Purchase & Dispatch', 'Payment Verified - Ready to Purchase & Ship']
+            && to == 'Vendor Details Sent to Admin' && fields.hasOnly(['status','serverUpdatedAt'])) ||
+          (from == 'Product Funds Confirmed' && to == 'Purchased - Awaiting PakWay House Handover'
+            && fields.hasOnly(['status','purchaseReceipt','serverUpdatedAt'])
+            && (!fields.hasAny(['purchaseReceipt']) || (incoming().purchaseReceipt is map
+              && incoming().purchaseReceipt.dataUrl is string && incoming().purchaseReceipt.dataUrl.size() <= 300000
+              && incoming().purchaseReceipt.dataUrl.size() > 0))) ||
+          (from == 'Purchased - Awaiting PakWay House Handover' && to == 'Submitted to PakWay House'
+            && incoming().pakwaySubmittedAt == request.time && fields.hasOnly(['status','pakwaySubmittedAt','serverUpdatedAt']))
+        );
+    }
+
+    function isAdminVendorTransfer() {
+      return isAdmin() && existing().status == 'Vendor Details Sent to Admin'
+        && incoming().status == 'Product Funds Confirmed' && incoming().serverUpdatedAt == request.time
+        && incoming().vendorPaidBy == request.auth.uid && incoming().vendorPaidAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status','vendorPaidBy','vendorPaidAt','serverUpdatedAt']);
+    }
+
+    function isRiderTransitChatAction() {
+      return isApprovedRider()
+        && existing().assignedRiderUid == request.auth.uid
+        && existing().status in [
+          'Payment SS Uploaded - Pending Admin Verification',
+          'Payment Verified - Proceed with Purchase & Dispatch',
+          'Payment Verified - Ready to Purchase & Ship',
+          'Purchased & In Transit via GENX'
+        ]
+        && incoming().status == existing().status
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'chatMessages', 'serverUpdatedAt'
+        ]);
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Match Rules
+    // -------------------------------------------------------------------------
+
+    // Connection check document (no PII)
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, create, update, delete: if false;
+    }
+
+    // Public catalog of Admin-listed featured articles
+    match /articles/{articleId} {
+      allow get: if isValidId(articleId);
+      allow list: if true;
+      allow create: if isValidId(articleId)
+        && isAdmin()
+        && isValidArticle(incoming())
+        && incoming().id == articleId
+        && incoming().serverCreatedAt == request.time
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidId(articleId)
+        && isAdmin()
+        && isValidArticle(incoming())
+        && incoming().id == existing().id
+        && incoming().serverCreatedAt == existing().serverCreatedAt
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if isValidId(articleId) && isAdmin();
+    }
+
+    // Platform fee & catalog metadata settings
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if false;
+      allow create, update: if isValidId(settingId)
+        && isAdmin()
+        && (
+          (settingId == 'riderFeeConfig' && isValidRiderFeeSetting(incoming())) ||
+          (settingId == 'catalogMeta' && isValidCatalogMeta(incoming()))
+        )
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Admin membership documents (read-only by self)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isSignedIn() && request.auth.uid == adminId;
+      allow list, create, update, delete: if false;
+    }
+
+    // Public-safe user profiles + Private PII subcollection
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdminEmail();
+      allow create: if isValidId(userId)
+        && isSignedIn()
+        && isOwner(userId)
+        && isValidUserPublic(incoming())
+        && incoming().uid == request.auth.uid
+        && (incoming().role in ['buyer', 'rider'] || isAdminEmail())
+        && (
+          isAdminEmail() ||
+          incoming().verificationStatus in ['Pending Admin Verification', 'Pending Verification']
+        )
+        && incoming().serverCreatedAt == request.time
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isSignedIn()
+        && isValidUserPublic(incoming())
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && incoming().serverCreatedAt == existing().serverCreatedAt
+        && incoming().serverUpdatedAt == request.time
+        && (
+          isAdmin() || (
+            isOwner(userId)
+            && (
+              incoming().verificationStatus == existing().verificationStatus ||
+              incoming().verificationStatus in ['Pending Admin Verification', 'Pending Verification']
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'country', 'city', 'profileCompleted', 'verificationStatus',
+              'sessionStatus', 'activePortal', 'lastActivityAt', 'serverUpdatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isValidId(userId) && isValidId(docId)
+          && isSignedIn()
+          && (isOwner(userId) || isAdmin())
+          && isValidUserPrivate(incoming())
+          && incoming().uid == userId
+          && incoming().serverUpdatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId)
+          && isSignedIn()
+          && (isOwner(userId) || isAdmin())
+          && isValidUserPrivate(incoming())
+          && incoming().uid == existing().uid
+          && incoming().serverUpdatedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    match /orderDeliveries/{orderId} {
+      allow get, list: if isSignedIn() && (isAdminEmail() || existing().buyerUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && (isAdmin() || incoming().buyerUid == request.auth.uid)
+        && incoming().keys().hasOnly(['buyerUid', 'destinationAddress', 'deliveryDetails'])
+        && incoming().destinationAddress is string
+        && incoming().destinationAddress.size() <= 400
+        && getAfter(/databases/$(database)/documents/orders/$(orderId)).data.buyerUid == incoming().buyerUid;
+      allow update, delete: if isAdmin();
+    }
+
+    // Cross-border Sourcing Orders
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (
+        isAdmin() ||
+        existing().buyerUid == request.auth.uid ||
+        (isApprovedRider() && existing().destinationAddress == 'Private' &&
+          (existing().get('assignedRiderUid', '') == request.auth.uid || existing().marketplaceOpen == true))
+      );
+
+      allow list: if isSignedIn() && (
+        isAdminEmail() ||
+        resource.data.buyerUid == request.auth.uid ||
+        (isApprovedRider() && resource.data.destinationAddress == 'Private' &&
+          (resource.data.assignedRiderUid == request.auth.uid || resource.data.marketplaceOpen == true))
+      );
+
+      allow create: if isValidId(orderId)
+        && isSignedIn()
+        && (isAdmin() || isApprovedBuyer())
+        && isValidSourcingOrder(incoming())
+        && incoming().id == orderId
+        && incoming().buyerUid == request.auth.uid
+        && incoming().status == 'Pending Admin Review'
+        && incoming().destinationAddress == 'Private'
+        && !incoming().keys().hasAny(['withdrawal', 'pakwaySubmittedAt', 'vendorPaidBy', 'vendorPaidAt', 'deliveryDetails', 'assignedRiderUid', 'assignedRiderId', 'assignedRiderName'])
+        && getAfter(/databases/$(database)/documents/orderDeliveries/$(orderId)).data.buyerUid == request.auth.uid
+        && incoming().marketplaceOpen == false
+        && incoming().serverCreatedAt == request.time
+        && incoming().serverUpdatedAt == request.time;
+
+      allow update: if isSignedIn() && existing().get('assignedRiderUid', '') != ''
+        && (existing().buyerUid == request.auth.uid ||
+            (existing().assignedRiderUid == request.auth.uid && isApprovedRider()))
+        && existing().status in ['In Chat & Price Negotiation', 'Quote Received - Action Required',
+          'Deal Locked - Awaiting Bank Deposit', 'Deal Done - Awaiting Payment',
+          'Payment SS Uploaded - Pending Admin Verification', 'Payment Under Admin Review',
+          'Payment Verified - Proceed with Purchase & Dispatch', 'Payment Verified - Ready to Purchase & Ship',
+          'Purchased & In Transit via GENX', 'Payment Rejected by Admin']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['chatMessages', 'serverUpdatedAt'])
+        && incoming().serverUpdatedAt == request.time
+        && incoming().chatMessages is list && incoming().chatMessages.size() > 0
+        && incoming().chatMessages.size() <= 150
+        && incoming().chatMessages == (existing().get('chatMessages', []).size() == 150
+          ? existing().chatMessages.removeAll([existing().chatMessages[0]]) : existing().get('chatMessages', [])).concat(
+          [incoming().chatMessages[incoming().chatMessages.size() - 1]])
+        && incoming().chatMessages[incoming().chatMessages.size() - 1].senderRole ==
+          (existing().buyerUid == request.auth.uid ? 'buyer' : 'rider');
+
+      allow update: if isValidId(orderId) && isSignedIn() && isRiderPriceLockAction();
+
+      allow update: if isValidId(orderId) && isSignedIn() && isBuyerDealConfirmationAction();
+
+      allow update: if isValidId(orderId) && isSignedIn() && isBuyerPaymentUploadAction();
+
+      allow update: if isValidId(orderId) && isAdminPaymentReviewAction();
+      allow update: if isValidId(orderId) && isSignedIn() && (isRiderPurchaseStep() || isAdminVendorTransfer() ||
+        (incoming().serverUpdatedAt == request.time && isBuyerConfirmDeliveryAction()));
+      allow update: if isValidId(orderId) && isAdmin() && existing().status == 'Submitted to PakWay House'
+        && incoming().status == 'Purchased & In Transit via GENX' && incoming().serverUpdatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dispatchedAt', 'serverUpdatedAt']);
+
+
+      allow update: if isValidId(orderId) && isSignedIn() &&
+        (isRiderClaimAction() || isWithdrawalRequest());
+
+      allow update: if isValidId(orderId)
+        && isSignedIn()
+        && isValidSourcingOrder(incoming())
+        && incoming().id == existing().id
+        && incoming().buyerUid == existing().buyerUid
+        && (incoming().destinationAddress != 'Private' || !('deliveryDetails' in incoming()))
+        && incoming().serverCreatedAt == existing().serverCreatedAt
+        && incoming().serverUpdatedAt == request.time
+        && (!isTerminalOrderStatus(existing().status) || isAdmin())
+        && (
+          (isAdmin() && (incoming().status == existing().status ||
+            !(incoming().status in ['Payment Verified - Proceed with Purchase & Dispatch',
+              'Payment Verified - Ready to Purchase & Ship', 'Payment Rejected by Admin',
+              'Vendor Details Sent to Admin', 'Product Funds Confirmed', 'Purchased - Awaiting PakWay House Handover',
+              'Submitted to PakWay House', 'Purchased & In Transit via GENX']))) ||
+          isBuyerNegotiationChatOrReportAction() ||
+          isBuyerReleaseRiderAction() ||
+          isBuyerPostPaymentChatAction() ||
+          isBuyerConfirmDeliveryAction() ||
+          isRiderNegotiationChatAction() ||
+          isRiderTransitChatAction()
+        );
+
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // User Sign-In / Sign-Out and Platform Activity Audit Logs
+    match /activities/{activityId} {
+      allow get: if isValidId(activityId) && isSignedIn() && (
+        isAdmin() ||
+        existing().uid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isAdminEmail() ||
+        resource.data.uid == request.auth.uid
+      );
+      allow create: if isValidId(activityId)
+        && isSignedIn()
+        && isValidActivityLog(incoming())
+        && incoming().id == activityId
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(activityId) && isAdmin();
+    }
+  }
+}

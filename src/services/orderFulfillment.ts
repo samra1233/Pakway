@@ -1,0 +1,48 @@
+import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
+import type { User } from 'firebase/auth';
+import { auth, db } from '../firebase.ts';
+import type { SourcingOrder, UploadedDoc } from '../types/index.ts';
+
+export async function updateRiderPurchase(order: SourcingOrder, user: User, next: 'Vendor Details Sent to Admin' | 'Purchased - Awaiting PakWay House Handover' | 'Submitted to PakWay House', receipt?: UploadedDoc) {
+  const ref = doc(db, 'orders', order.id);
+  await runTransaction(db, async tx => {
+    const current = (await tx.get(ref)).data() as SourcingOrder | undefined;
+    if (!current || current.assignedRiderUid !== user.uid) throw new Error('Open your assigned order to continue.');
+    if (current.status === next) return;
+    const expected = next === 'Vendor Details Sent to Admin'
+      ? ['Payment Verified - Proceed with Purchase & Dispatch', 'Payment Verified - Ready to Purchase & Ship']
+      : next === 'Submitted to PakWay House' ? ['Purchased - Awaiting PakWay House Handover'] : ['Product Funds Confirmed'];
+    if (current.status !== order.status || !expected.includes(current.status)) throw new Error('The order changed. Check its current step and try again.');
+    tx.update(ref, { status: next, serverUpdatedAt: serverTimestamp(),
+      ...(next === 'Purchased - Awaiting PakWay House Handover' && receipt ? { purchaseReceipt: receipt } : {}),
+      ...(next === 'Submitted to PakWay House' ? { pakwaySubmittedAt: serverTimestamp() } : {}),
+    });
+  });
+}
+
+export async function confirmVendorTransfer(shown: SourcingOrder) {
+  const admin = auth.currentUser;
+  if (!admin) throw new Error('Sign in as Admin to record the vendor transfer.');
+  const ref = doc(db, 'orders', shown.id);
+  await runTransaction(db, async tx => {
+    const order = (await tx.get(ref)).data() as SourcingOrder | undefined;
+    if (order?.status === 'Product Funds Confirmed') return;
+    if (order?.status !== 'Vendor Details Sent to Admin') throw new Error('Wait for the rider to send the vendor details and proof.');
+    if (order.productAmountUSD !== shown.productAmountUSD || order.assignedRiderUid !== shown.assignedRiderUid) {
+      throw new Error('The order details changed. Reopen it before confirming the transfer.');
+    }
+    tx.update(ref, { status: 'Product Funds Confirmed', vendorPaidBy: admin.uid,
+      vendorPaidAt: serverTimestamp(), serverUpdatedAt: serverTimestamp() });
+  });
+}
+
+export async function confirmParcelReceived(orderId: string, buyer: User) {
+  const ref = doc(db, 'orders', orderId);
+  await runTransaction(db, async tx => {
+    const order = (await tx.get(ref)).data() as SourcingOrder | undefined;
+    if (!order || order.buyerUid !== buyer.uid) throw new Error('This order is unavailable.');
+    if (order.status === 'Delivered') return;
+    if (!['Submitted to PakWay House', 'Purchased & In Transit via GENX'].includes(order.status)) throw new Error('Wait until the parcel has been handed over.');
+    tx.update(ref, { status: 'Delivered', serverUpdatedAt: serverTimestamp() });
+  });
+}

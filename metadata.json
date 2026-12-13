@@ -1,0 +1,6 @@
+{
+  "name": "PakConcierge",
+  "description": "Cross-border concierge and verified personal shopping service connecting overseas buyers with local shoppers in Pakistan for sourcing and international delivery.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
