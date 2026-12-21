@@ -168,6 +168,13 @@ test('rider marketplace visibility excludes unverified or rejected requests unti
   );
   assert.strictEqual(
     isActiveAssignedOrderForRider(
+      { status: 'Submitted to PakWay House', assignedRiderUid: 'rider-1' },
+      'rider-1'
+    ),
+    false
+  );
+  assert.strictEqual(
+    isActiveAssignedOrderForRider(
       { status: 'Payment Verified - Proceed with Purchase & Dispatch', assignedRiderUid: 'rider-1' },
       'rider-1'
     ),

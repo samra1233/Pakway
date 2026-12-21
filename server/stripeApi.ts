@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { Request, Response, Router } from 'express';
 import Stripe from 'stripe';
+import { paymentStore, settleCardPayment } from './cardSettlement.ts';
 import {
   computeExpectedStripeCents,
   FirestoreOrderSnapshot,
@@ -133,15 +134,36 @@ async function fetchAuthorizedOrder(
   }
 }
 
+async function requireActiveBuyer(uid: string, cfg: FirebaseAppletConfig) {
+  const profile = await paymentStore(cfg.projectId, cfg.firestoreDatabaseId)
+    .doc(`users/${uid}`)
+    .get();
+  if (!profile.exists || profile.data()?.role !== 'buyer') {
+    throw new HttpError(403, 'A registered Buyer account is required to start checkout.');
+  }
+  if (profile.data()?.isBlocked === true) {
+    throw new HttpError(403, 'This Buyer account is blocked and cannot start a payment.');
+  }
+}
+
 export function createStripeRouter(): Router {
   const router = express.Router();
   const cfg = loadFirebaseAppletConfig();
+  if (process.env.FIRESTORE_EMULATOR_HOST || process.env.FIREBASE_AUTH_EMULATOR_HOST) {
+    if (!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AUTH_EMULATOR_HOST) throw new Error('Configure both Firebase emulators together.');
+    cfg.projectId = process.env.GCLOUD_PROJECT || 'demo-pakway';
+    cfg.apiKey = 'demo-pakway';
+    const { secretKey, publishableKey } = getStripeKeys();
+    if (!cfg.projectId.startsWith('demo-') || (secretKey && !/^(sk|rk)_test_/.test(secretKey)) ||
+        (publishableKey && !publishableKey.startsWith('pk_test_'))) throw new Error('Use a demo project and test Stripe account with emulators.');
+  }
+  const store = () => paymentStore(cfg.projectId, cfg.firestoreDatabaseId);
 
   // Stripe Webhook MUST receive raw request body before JSON parsing
   router.post(
     '/webhook',
     express.raw({ type: 'application/json' }),
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const stripe = createStripeClient();
       const { webhookSecret } = getStripeKeys();
       if (!stripe) {
@@ -157,6 +179,14 @@ export function createStripeRouter(): Router {
         }
         try {
           const event = stripe.webhooks.constructEvent(req.body as Buffer, signature, webhookSecret);
+          if (event.type === 'payment_intent.succeeded') {
+            const intent = event.data.object;
+            if (intent.metadata.platform === 'PakWay' && intent.metadata.firebaseProject === cfg.projectId) {
+              try {
+                await settleCardPayment(store(), await stripe.paymentIntents.retrieve(intent.id, {expand: ['latest_charge']}));
+              } catch { res.status(500).json({error: 'Could not persist payment. Retry delivery.'}); return; }
+            }
+          }
           res.json({ received: true, eventType: event.type });
           return;
         } catch (err) {
@@ -167,7 +197,7 @@ export function createStripeRouter(): Router {
         }
       }
 
-      res.json({ received: true, note: 'Webhook received without STRIPE_WEBHOOK_SECRET validation.' });
+      res.status(503).json({ error: 'Stripe webhook signing secret is required.' });
     }
   );
 
@@ -192,10 +222,15 @@ export function createStripeRouter(): Router {
         req.headers.authorization,
         cfg
       );
+      await requireActiveBuyer(uid, cfg);
       const orderId = String((req.body as { orderId?: string })?.orderId || '').trim();
       const { order, expectedCents } = await fetchAuthorizedOrder(orderId, idToken, uid, cfg);
 
-      const paymentIntent = await stripe.paymentIntents.create({
+      const ref = store().collection('orderCardIntents').doc(orderId);
+      const saved = (await ref.get()).data();
+      const previous = saved?.intentId ? await stripe.paymentIntents.retrieve(saved.intentId) : null;
+      if (previous && (previous.amount !== expectedCents || previous.metadata.buyerUid !== uid)) throw new HttpError(409, 'The order price or owner changed. Contact Admin.');
+      const paymentIntent = previous && previous.status !== 'canceled' ? previous : await stripe.paymentIntents.create({
         amount: expectedCents,
         currency: 'usd',
         automatic_payment_methods: { enabled: true },
@@ -205,10 +240,14 @@ export function createStripeRouter(): Router {
           orderId: order.id,
           buyerUid: uid,
           assignedRiderUid: order.assignedRiderUid,
-          platform: 'PakWay',
+          platform: 'PakWay', firebaseProject: cfg.projectId,
         },
-      });
-
+      }, { idempotencyKey: [cfg.projectId,orderId,uid,expectedCents,previous?.id ?? 'first'].join(':') });
+      if (!previous || previous.id !== paymentIntent.id) await ref.set({intentId: paymentIntent.id});
+      if (paymentIntent.status === 'succeeded') {
+        await settleCardPayment(store(), await stripe.paymentIntents.retrieve(paymentIntent.id, {expand:['latest_charge']}), uid);
+        res.json({ settled: true }); return;
+      }
       res.json({
         clientSecret: paymentIntent.client_secret,
         paymentIntentId: paymentIntent.id,
@@ -243,41 +282,16 @@ export function createStripeRouter(): Router {
         throw new HttpError(400, 'Invalid Stripe PaymentIntent ID.');
       }
 
-      const { expectedCents } = await fetchAuthorizedOrder(orderId, idToken, uid, cfg);
+
       const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId, {
         expand: ['latest_charge'],
       });
 
-      validateStripePaymentIntentConfirmation({
-        paymentIntent: {
-          id: paymentIntent.id,
-          status: paymentIntent.status,
-          amount_received: paymentIntent.amount_received,
-          amount: paymentIntent.amount,
-          currency: paymentIntent.currency,
-          metadata: paymentIntent.metadata as Record<string, string>,
-        },
-        orderId,
-        buyerUid: uid,
-        expectedCents,
-      });
-
-      const latestCharge =
-        paymentIntent.latest_charge && typeof paymentIntent.latest_charge !== 'string'
-          ? paymentIntent.latest_charge
-          : null;
-      const cardDetails = latestCharge?.payment_method_details?.card;
-
-      res.json({
-        verified: true,
-        paymentIntentId: paymentIntent.id,
-        status: paymentIntent.status,
-        amountReceivedUSD: Number(((paymentIntent.amount_received || expectedCents) / 100).toFixed(2)),
-        cardBrand: cardDetails?.brand ? cardDetails.brand.toUpperCase() : 'CARD',
-        cardLast4: cardDetails?.last4 || '****',
-        receiptUrl: latestCharge?.receipt_url || undefined,
-        paidAt: new Date().toISOString(),
-      });
+      if (paymentIntent.metadata.orderId !== orderId || paymentIntent.metadata.firebaseProject !== cfg.projectId) {
+        throw new HttpError(400, 'Payment reference mismatch.');
+      }
+      const receipt = await settleCardPayment(store(), paymentIntent, uid);
+      res.json({ verified: true, ...receipt });
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 400;
       const message =

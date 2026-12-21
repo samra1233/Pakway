@@ -34,6 +34,8 @@ import {
 import {
   validateBuyerSignup,
   validateRiderSignup,
+  RIDER_CITY_HUB,
+  RIDER_ADDRESS_MAX_LENGTH,
   validateLogin,
   validateAdminLogin,
   validateEmail,
@@ -43,6 +45,8 @@ import { compressImageFileToDataUrl } from '../utils/imageCompression.ts';
 import { PakWayLogo } from './PakWayLogo.tsx';
 import {
   sendPasswordResetEmail,
+  getRedirectResult,
+  signInWithRedirect,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -54,11 +58,8 @@ import {
   logActivityToFirestore,
   recordUserPresenceAndActivity,
   saveUserProfileToFirestore,
+  activateBuyerAccount,
 } from '../services/firestoreSync.ts';
-import {
-  saveLocalCustomerProfile,
-  saveLocalRiderProfile,
-} from '../utils/localProfiles.ts';
 
 function formatFirebaseAuthError(err: unknown): string {
   const code =
@@ -90,6 +91,9 @@ function formatFirebaseAuthError(err: unknown): string {
   if (code === 'auth/too-many-requests') {
     return 'Too many login attempts. Please wait a minute and try again.';
   }
+  if (code === 'auth/internal-error') {
+    return 'Google sign-in could not finish. Try again in Chrome with pop-ups enabled. If it repeats, check the Google OAuth setup in Firebase Authentication.';
+  }
   return err instanceof Error
     ? err.message
     : 'Authentication failed. Please try again.';
@@ -114,6 +118,20 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 }) => {
   const [role, setRole] = useState<AuthRole>(initialRole);
   const [mode, setMode] = useState<AuthMode>(initialMode);
+  React.useEffect(() => {
+    // Keep the current form restorable without adding history entries for each tab.
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('page') === 'auth') {
+      if (role === 'admin') {
+        url.searchParams.delete('mode');
+        url.searchParams.delete('role');
+      } else {
+        url.searchParams.set('mode', mode);
+        url.searchParams.set('role', role);
+      }
+      window.history.replaceState(window.history.state, '', url);
+    }
+  }, [mode, role]);
   const [showPassword, setShowPassword] = useState(false);
   const [submissionSuccess, setSubmissionSuccess] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -123,6 +141,70 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
   const [registrationUid, setRegistrationUid] = useState<string | null>(null);
   const registering = Boolean(registrationUid && auth.currentUser?.uid === registrationUid);
+
+  React.useEffect(() => {
+    let active = true;
+    void getRedirectResult(auth).then(async (cred) => {
+      if (!active || !cred) return;
+      const user = cred.user;
+      const existing = await loadUserProfileFromFirestore(user.uid);
+      if (!active) return;
+      if (existing?.isDeleted || existing?.customer?.isBlocked) {
+        await signOut(auth);
+        setGoogleAuthError(existing.isDeleted
+          ? 'This PakWay account was deleted by Admin and cannot be used.'
+          : 'This Buyer account has been blocked by PakWay Admin.');
+        return;
+      }
+      if (existing?.role && existing.role !== role) {
+        await signOut(auth);
+        setGoogleAuthError(`This Google account is registered as ${existing.role}. Switch to that account type to sign in.`);
+        return;
+      }
+      if (role === 'admin') {
+        if (!isAdminUser(user)) {
+          await signOut(auth);
+          setGoogleAuthError('Use an authorized PakWay Admin Google account.');
+          return;
+        }
+        await saveUserProfileToFirestore({
+          uid: user.uid,
+          role: 'admin',
+          fullName: user.displayName || 'PakWay Admin',
+          country: 'Pakistan',
+          city: 'Lahore Hub',
+          verificationStatus: 'Admin Verified',
+          email: user.email || undefined,
+        });
+        await logActivityToFirestore({
+          user,
+          role: 'admin',
+          action: 'user_login',
+          summary: `Admin signed in with Google (${user.email || 'Admin'})`,
+          targetId: user.uid,
+        });
+        onAdminAuthenticated?.();
+        return;
+      }
+      if (existing?.customer?.profileCompleted) {
+        await activateBuyerAccount(user.uid);
+        onBuyerAuthenticated?.({ ...existing.customer, verificationStatus: 'Verified Buyer' });
+        return;
+      }
+      if (existing?.rider && (existing.rider.profileCompleted || existing.rider.kycStatus === 'KYC Verified')) {
+        onRiderAuthenticated?.(existing.rider);
+        return;
+      }
+      const identity = { fullName: user.displayName || '', email: user.email || '' };
+      if (role === 'buyer') setBuyerData(previous => ({ ...previous, ...identity }));
+      else setRiderData(previous => ({ ...previous, ...identity }));
+      setRegistrationUid(user.uid);
+      setMode('signup');
+    }).catch((error: unknown) => {
+      if (active) setGoogleAuthError(formatFirebaseAuthError(error));
+    });
+    return () => { active = false; };
+  }, []);
 
   React.useEffect(() => {
     setShowPassword(false);
@@ -135,7 +217,19 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setErrors({});
     setIsGoogleLoading(true);
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
+      let cred: Awaited<ReturnType<typeof signInWithPopup>>;
+      try {
+        cred = await signInWithPopup(auth, googleProvider);
+      } catch (popupError) {
+        const code = popupError && typeof popupError === 'object' && 'code' in popupError
+          ? String((popupError as { code?: string }).code || '')
+          : '';
+        if (['auth/internal-error', 'auth/popup-blocked', 'auth/cancelled-popup-request'].includes(code)) {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        }
+        throw popupError;
+      }
       const user = cred.user;
 
       if (role === 'admin') {
@@ -170,6 +264,20 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
       const existing = await loadUserProfileFromFirestore(user.uid);
 
+      if (existing?.isDeleted) {
+        await signOut(auth);
+        setGoogleAuthError('This PakWay account was deleted by Admin and cannot be used. Contact support if this is a mistake.');
+        setIsGoogleLoading(false);
+        return;
+      }
+
+      if (existing?.customer?.isBlocked) {
+        await signOut(auth);
+        setGoogleAuthError('This Buyer account has been blocked by PakWay Admin. Please contact support if you believe this is a mistake.');
+        setIsGoogleLoading(false);
+        return;
+      }
+
       if (existing?.role && existing.role !== role) {
         await signOut(auth);
         const registeredLabel =
@@ -185,8 +293,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         return;
       }
 
-      if (existing?.customer && (existing.customer.profileCompleted || existing.customer.verificationStatus === 'Verified Buyer')) {
-        onBuyerAuthenticated?.(existing.customer);
+      if (existing?.customer && existing.customer.profileCompleted) {
+        await activateBuyerAccount(user.uid);
+        onBuyerAuthenticated?.({ ...existing.customer, verificationStatus: 'Verified Buyer' });
         return;
       }
       if (existing?.rider && (existing.rider.profileCompleted || existing.rider.kycStatus === 'KYC Verified')) {
@@ -233,7 +342,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     phone: '',
     password: '',
     confirmPassword: '',
-    city: 'Lahore Hub',
+    homeAddress: '',
     vehicleType: 'motorcycle',
     cnicFront: null,
     cnicBack: null,
@@ -267,8 +376,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!['image/png', 'image/jpeg', 'application/pdf'].includes(file.type)) {
+      setErrors(previous => ({ ...previous, form: 'Choose a JPG, PNG or PDF identity document.' }));
+      return;
+    }
 
     compressImageFileToDataUrl(file).then((dataUrl) => {
+      if (!dataUrl || dataUrl.length > 240000) {
+        setErrors(previous => ({ ...previous, form: 'Choose a smaller identity document.' }));
+        return;
+      }
       onUploaded({
         name: file.name,
         size: file.size,
@@ -276,7 +393,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         dataUrl,
         uploadedAt: new Date().toLocaleTimeString(),
       });
-    });
+    }).catch(() => setErrors(previous => ({ ...previous, form: 'Could not read the document. Choose the file again.' })));
   };
 
   // Submission handler (real Firebase Auth + Firestore profile sync for all roles)
@@ -349,6 +466,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         );
         const existing = await loadUserProfileFromFirestore(cred.user.uid);
 
+        if (existing?.isDeleted) {
+          await signOut(auth);
+          setGoogleAuthError('This PakWay account was deleted by Admin and cannot be used. Contact support if this is a mistake.');
+          return;
+        }
+
+        if (existing?.customer?.isBlocked) {
+          await signOut(auth);
+          setGoogleAuthError('This Buyer account has been blocked by PakWay Admin. Please contact support if you believe this is a mistake.');
+          return;
+        }
+
         if (existing?.role && existing.role !== role) {
           await signOut(auth);
           const registeredLabel =
@@ -413,7 +542,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           idDocumentName: buyerData.idDocument?.name,
           idDocumentUrl: buyerData.idDocument?.dataUrl,
           profileCompleted: true,
-          verificationStatus: 'Pending Admin Verification',
+          verificationStatus: 'Verified Buyer',
         };
 
         await saveUserProfileToFirestore({
@@ -438,11 +567,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           user: googleUser,
           role: 'buyer',
           action: 'user_signup',
-          summary: `New Buyer registered for Admin approval (${newCustomerProfile.fullName})`,
+          summary: `Buyer account created (${newCustomerProfile.fullName})`,
           targetId: googleUser.uid,
         });
 
-        saveLocalCustomerProfile(newCustomerProfile);
         onBuyerAuthenticated?.(newCustomerProfile);
       } else if (role === 'rider') {
         const val = validateRiderSignup(riderData, false);
@@ -460,24 +588,24 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           displayName: riderData.fullName.trim(),
         }).catch(() => {});
 
-        const hubCity = riderData.city.trim().includes('Hub')
-          ? riderData.city.trim()
-          : `${riderData.city.trim()} Hub`;
-
         const newRiderProfile: RiderProfile = {
           uid: googleUser.uid,
           email: riderEmail,
           fullName: riderData.fullName.trim(),
           phone: riderData.phone.trim(),
-          city: hubCity,
+          city: RIDER_CITY_HUB,
+          homeAddress: riderData.homeAddress.trim(),
           rating: 5.0,
           completedDeliveries: 0,
           totalEarningsPKR: 0,
           vehicleType: riderData.vehicleType,
           kycStatus: 'Pending Verification',
           cnicFrontUrl: riderData.cnicFront?.name,
+          cnicFrontDataUrl: riderData.cnicFront?.dataUrl,
           cnicBackUrl: riderData.cnicBack?.name,
+          cnicBackDataUrl: riderData.cnicBack?.dataUrl,
           licenseUrl: riderData.licenseDoc?.name,
+          licenseDataUrl: riderData.licenseDoc?.dataUrl,
           nadraVerifiedDate: 'Pending Review',
           profileCompleted: true,
         };
@@ -488,14 +616,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           fullName: newRiderProfile.fullName,
           country: 'Pakistan',
           city: newRiderProfile.city,
+          homeAddress: newRiderProfile.homeAddress,
           verificationStatus: newRiderProfile.kycStatus,
           profileCompleted: true,
           email: riderEmail,
           phone: newRiderProfile.phone,
           vehicleType: newRiderProfile.vehicleType,
           cnicFrontName: newRiderProfile.cnicFrontUrl,
+          cnicFrontDataUrl: newRiderProfile.cnicFrontDataUrl,
           cnicBackName: newRiderProfile.cnicBackUrl,
+          cnicBackDataUrl: newRiderProfile.cnicBackDataUrl,
           licenseName: newRiderProfile.licenseUrl,
+          licenseDataUrl: newRiderProfile.licenseDataUrl,
         });
         await logActivityToFirestore({
           user: googleUser,
@@ -505,7 +637,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           targetId: googleUser.uid,
         });
 
-        saveLocalRiderProfile(newRiderProfile);
         onRiderAuthenticated?.(newRiderProfile);
       }
     } catch (err) {
@@ -616,8 +747,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           {/* Single Unified Sculptural Frosted Glass Card */}
           <div className="rounded-[2.25rem] bg-white/80 backdrop-blur-2xl border border-white shadow-[0_28px_70px_-15px_rgba(6,78,59,0.12),0_0_0_1px_rgba(15,23,42,0.04)] p-6 sm:p-9 space-y-7">
             
-            {/* 1. Top Role Toggle: Overseas Buyer vs Pakistan Rider vs Admin */}
-            <div className="grid grid-cols-3 gap-1.5 p-1.5 bg-slate-900/[0.04] border border-slate-900/[0.04] rounded-2xl">
+            {/* Buyer and rider portals remain public. Admin login is available only by direct route. */}
+            <div className="grid grid-cols-2 gap-1.5 p-1.5 bg-slate-900/[0.04] border border-slate-900/[0.04] rounded-2xl">
               <button
                 type="button"
                 onClick={() => {
@@ -654,23 +785,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 <span>Pakistan Rider</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setRegistrationUid(null);
-                  setRole('admin');
-                  setErrors({});
-                  setSubmissionSuccess(null);
-                }}
-                className={`py-2.5 px-2.5 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                  role === 'admin'
-                    ? 'bg-emerald-700 text-white shadow-xs'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                <Shield className={`w-4 h-4 shrink-0 ${role === 'admin' ? 'text-emerald-200' : 'text-slate-400'}`} />
-                <span>Admin Portal</span>
-              </button>
             </div>
 
             {/* 2. Minimal Editorial Heading & Mode Switcher */}
@@ -680,7 +794,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   Admin Portal Sign In
                 </h1>
                 <p className="text-xs sm:text-sm text-slate-500">
-                  Verify customer IDs, rider NADRA KYC, and Allied Bank escrow slips.
+                  Verify customer IDs, rider NADRA KYC, and payment deposit slips.
                 </p>
               </div>
             ) : (
@@ -782,10 +896,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               )}
 
               {registering && <p className="text-sm text-slate-600">Signed in as {auth.currentUser?.email}. Complete your application for admin approval.</p>}
-              {(role === 'admin' || mode === 'login') && <div className="relative flex items-center py-1">
+              {role === 'admin' && <div className="relative flex items-center py-1">
                 <div className="flex-grow border-t border-slate-200/80" />
                 <span className="shrink mx-3 text-[11px] font-medium text-slate-400">
-                  or continue with portal details
+                  authorized Google account only
                 </span>
                 <div className="flex-grow border-t border-slate-200/80" />
               </div>}
@@ -812,7 +926,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 {/* ========================================================= */}
                 {/* ADMIN LOGIN */}
                 {/* ========================================================= */}
-                {role === 'admin' && (
+                {false && role === 'admin' && (
                   <div className="space-y-4">
                     <div className="p-3 rounded-xl bg-emerald-50/80 border border-emerald-200 text-xs text-emerald-900">
                       Recommended: Click <strong>Sign in to Admin with Google</strong> above using your authorized PakWay Admin Google account.
@@ -850,6 +964,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                           value={adminData.password}
                           onChange={(e) => setAdminData({ ...adminData, password: e.target.value })}
                           className={`${inputWithIconClass} pr-10`}
+                          autoComplete="current-password"
                           placeholder="Enter master password"
                         />
                         <button
@@ -877,7 +992,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                         value={adminData.securityPin}
                         onChange={(e) => setAdminData({ ...adminData, securityPin: e.target.value })}
                         className={`${inputBaseClass} font-mono tracking-widest`}
-                        placeholder="9921"
+                        placeholder="Optional"
                       />
                     </div>
 
@@ -897,7 +1012,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 {/* ========================================================= */}
                 {/* RETURNING USER LOGIN (BUYER OR RIDER) */}
                 {/* ========================================================= */}
-                {role !== 'admin' && !registering && mode === 'login' && (
+                {false && role !== 'admin' && !registering && mode === 'login' && (
                   <div className="space-y-4">
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -932,6 +1047,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                           value={loginData.password}
                           onChange={(e) => setLoginData({ ...loginData, password: e.target.value })}
                           className={`${inputWithIconClass} pr-10`}
+                          autoComplete="current-password"
                           placeholder="Enter your password"
                         />
                         <button
@@ -1116,7 +1232,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       <input
                         type="file"
                         ref={buyerIdRef}
-                        onChange={(e) => handleFileSelect(e, (doc) => setBuyerData({ ...buyerData, idDocument: doc }))}
+                        onChange={(e) => handleFileSelect(e, (doc) => setBuyerData(previous => ({ ...previous, idDocument: doc })))}
                         className="hidden"
                         accept=".pdf,.png,.jpg,.jpeg"
                       />
@@ -1263,20 +1379,28 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       </div>
 
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                          Rider City Hub (Lahore Only)
+                        <label htmlFor="rider-home-address" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          Home Address (Lahore)
                         </label>
-                        <select
-                          value={riderData.city}
-                          onChange={(e) => setRiderData({ ...riderData, city: e.target.value })}
+                        <input
+                          id="rider-home-address"
+                          type="text"
+                          required
+                          autoComplete="street-address"
+                          maxLength={RIDER_ADDRESS_MAX_LENGTH}
+                          placeholder="House no., street, area"
+                          value={riderData.homeAddress}
+                          onChange={(e) => setRiderData({ ...riderData, homeAddress: e.target.value })}
                           className={`${inputBaseClass} font-medium`}
-                        >
-                          <option value="Lahore Hub">Lahore Hub (All Lahore Markets)</option>
-                          <option value="Lahore — Liberty & Gulberg Hub">Lahore — Liberty &amp; Gulberg Hub</option>
-                          <option value="Lahore — Anarkali & Old City Hub">Lahore — Anarkali &amp; Old City Hub</option>
-                          <option value="Lahore — Azam Cloth & Ichhra Hub">Lahore — Azam Cloth &amp; Ichhra Hub</option>
-                          <option value="Lahore — Packages Mall & DHA Hub">Lahore — Packages Mall &amp; DHA Hub</option>
-                        </select>
+                          aria-invalid={Boolean(errors.homeAddress)}
+                          aria-describedby={errors.homeAddress ? 'rider-address-error' : undefined}
+                        />
+                        {errors.homeAddress && (
+                          <p id="rider-address-error" className="mt-1.5 text-xs text-rose-600 flex items-center gap-1">
+                            <AlertCircle className="w-3.5 h-3.5" />
+                            <span>{errors.homeAddress}</span>
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -1296,7 +1420,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                             type="file"
                             ref={cnicFrontRef}
                             onChange={(e) =>
-                              handleFileSelect(e, (doc) => setRiderData({ ...riderData, cnicFront: doc }))
+                              handleFileSelect(e, (doc) => setRiderData(previous => ({ ...previous, cnicFront: doc })))
                             }
                             className="hidden"
                             accept=".png,.jpg,.jpeg,.pdf"
@@ -1336,7 +1460,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                             type="file"
                             ref={cnicBackRef}
                             onChange={(e) =>
-                              handleFileSelect(e, (doc) => setRiderData({ ...riderData, cnicBack: doc }))
+                              handleFileSelect(e, (doc) => setRiderData(previous => ({ ...previous, cnicBack: doc })))
                             }
                             className="hidden"
                             accept=".png,.jpg,.jpeg,.pdf"
@@ -1376,7 +1500,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                             type="file"
                             ref={licenseRef}
                             onChange={(e) =>
-                              handleFileSelect(e, (doc) => setRiderData({ ...riderData, licenseDoc: doc }))
+                              handleFileSelect(e, (doc) => setRiderData(previous => ({ ...previous, licenseDoc: doc })))
                             }
                             className="hidden"
                             accept=".png,.jpg,.jpeg,.pdf"
@@ -1428,29 +1552,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               </motion.form>
             </AnimatePresence>
 
-            {/* 4. Subtle Footer Link for Admin Portal Login */}
             <div className="pt-4 border-t border-slate-200/60 flex items-center justify-between text-xs text-slate-400">
-              <span>Allied Bank Escrow Protected</span>
-              {role !== 'admin' ? (
+              <span>PakWay Payment Protected</span>
+              {role === 'admin' && (
                 <button
                   type="button"
                   onClick={() => {
                     setRegistrationUid(null);
-                  setRole('admin');
-                    setErrors({});
-                    setSubmissionSuccess(null);
-                  }}
-                  className="text-slate-500 hover:text-emerald-700 transition-colors inline-flex items-center gap-1.5 font-medium cursor-pointer"
-                >
-                  <Lock className="w-3 h-3" />
-                  <span>Admin Portal Login</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRegistrationUid(null);
-                  setRole('buyer');
+                    setRole('buyer');
                     setErrors({});
                   }}
                   className="text-slate-600 hover:text-slate-900 font-medium cursor-pointer"

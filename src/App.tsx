@@ -19,6 +19,7 @@ import {
 import { auth, isAdminUser } from './firebase.ts';
 import {
   adminUpdateUserVerificationStatus,
+  approveCustomerSourcingRequest,
   loadUserProfileFromFirestore,
   logActivityToFirestore,
   recordUserPresenceAndActivity,
@@ -29,14 +30,13 @@ import {
   subscribeToArticles,
   subscribeToOrdersForUser,
   subscribeToRiderFeeConfig,
+  activateBuyerAccount,
+  adminSetBuyerBlocked,
+  adminDeleteUserAccount,
   subscribeToUserProfile,
   syncArticlesToFirestore,
   syncOrdersToFirestore,
 } from './services/firestoreSync.ts';
-import {
-  saveLocalCustomerProfile,
-  saveLocalRiderProfile,
-} from './utils/localProfiles.ts';
 import { isRiderApprovedForPortal } from './utils/auth-validation.ts';
 import { Navbar } from './components/Navbar.tsx';
 import { Hero } from './components/Hero.tsx';
@@ -69,23 +69,29 @@ const AdminDashboard = React.lazy(loadAdminDashboard);
 
 export default function App() {
   // Strict page router state: Clean separation across separate views
-  const [currentPage, setCurrentPage] = useState<Page>(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const pageParam = params.get('page') as Page | null;
-      if (
-        pageParam === 'rider-dashboard' ||
-        pageParam === 'admin-dashboard' ||
-        pageParam === 'customer-dashboard' ||
-        pageParam === 'auth'
-      ) {
-        return pageParam;
-      }
+  const readPage = (): Page => {
+    const value = new URLSearchParams(location.search).get('page');
+    return value === 'auth' || value === 'customer-dashboard' || value === 'admin-dashboard' || value === 'rider-dashboard' ? value : 'landing';
+  };
+  const query = new URLSearchParams(location.search);
+  const [currentPage, setCurrentPage] = useState<Page>(readPage);
+  const readRole = (): AuthRole => {
+    const role = new URLSearchParams(location.search).get('role');
+    return role === 'rider' ? role : 'buyer';
+  };
+  const [authMode, setAuthMode] = useState<AuthMode>(query.get('mode') === 'login' ? 'login' : 'signup');
+  const [authRole, setAuthRole] = useState<AuthRole>(readRole);
+  const [historyVersion, setHistoryVersion] = useState(0);
+  useEffect(() => {
+    function restore() {
+      setCurrentPage(readPage());
+      setAuthRole(readRole());
+      setAuthMode(new URLSearchParams(location.search).get('mode') === 'login' ? 'login' : 'signup');
+      setHistoryVersion(v => v + 1);
     }
-    return 'landing';
-  });
-  const [authMode, setAuthMode] = useState<AuthMode>('signup');
-  const [authRole, setAuthRole] = useState<AuthRole>('buyer');
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, []);
 
   // Firebase Authentication State
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -158,63 +164,47 @@ export default function App() {
     setFirestoreSyncError(rawMsg);
   };
 
-  // Immediate synchronous saver + Firestore sync for Orders (side-effects kept outside setState)
-  const handleOrdersChange: React.Dispatch<React.SetStateAction<SourcingOrder[]>> = (
-    updater
-  ) => {
+  async function persist(save: () => Promise<void>) {
+    try {
+      await save();
+      setFirestoreSyncError(null);
+      return true;
+    } catch (error) {
+      reportSyncError(error);
+      return false;
+    }
+  }
+  const handleOrdersChange = (updater: React.SetStateAction<SourcingOrder[]>) => persist(async () => {
+    const user = auth.currentUser;
+    if (!user) throw new Error('Sign in to update an order.');
     const prev = ordersRef.current;
     const next = typeof updater === 'function' ? updater(prev) : updater;
-    ordersRef.current = next;
-    setOrders(next);
-
-    const activeUser = auth.currentUser || firebaseUser;
-    if (!activeUser) {
-      setFirestoreSyncError('Please sign in with Firebase before submitting or updating orders.');
-      return;
+    await syncOrdersToFirestore(prev, next, user, currentPage === 'admin-dashboard' ? 'admin' : 'buyer');
+  });
+  const handleAdminApproveSourcingRequest = async (orderId: string) => {
+    const admin = auth.currentUser;
+    if (!admin || !isAdminUser(admin)) {
+      throw new Error('Sign in with the authorized PakWay Admin account to approve a request.');
     }
-
-    const portalRole: 'buyer' | 'rider' | 'admin' =
-      currentPage === 'admin-dashboard'
-        ? 'admin'
-        : currentPage === 'rider-dashboard'
-        ? 'rider'
-        : 'buyer';
-    void syncOrdersToFirestore(prev, next, activeUser, portalRole).catch(reportSyncError);
+    await approveCustomerSourcingRequest(orderId, admin);
+    setOrders((current) => current.map((order) => order.id === orderId
+      ? {
+          ...order,
+          status: 'Approved - Live in Rider Marketplace',
+          marketplaceOpen: true,
+          destinationAddress: 'Private',
+        }
+      : order));
   };
-
-  // Immediate synchronous saver + Firestore sync for Admin Rider Fee Config
-  const handleRiderFeeConfigChange: React.Dispatch<
-    React.SetStateAction<RiderServiceFeeConfig>
-  > = (updater) => {
-    const prev = riderFeeConfigRef.current;
-    const next = typeof updater === 'function' ? updater(prev) : updater;
-    riderFeeConfigRef.current = next;
-    setRiderFeeConfig(next);
-
-    const activeUser = auth.currentUser || firebaseUser;
-    if (activeUser && isAdminUser(activeUser)) {
-      void saveRiderFeeConfigToFirestore(next, activeUser).catch(reportSyncError);
-    } else {
-      setFirestoreSyncError('Admin Firebase authentication is required to update Rider service fees.');
-    }
-  };
-
-  // Immediate synchronous saver + Firestore sync for Admin Article List
-  const handleShopArticlesChange: React.Dispatch<
-    React.SetStateAction<AdminShopArticleItem[]>
-  > = (updater) => {
+  const handleRiderFeeConfigChange = (next: RiderServiceFeeConfig) => persist(async () => {
+    if (!isAdminUser(auth.currentUser)) throw new Error('Sign in as Admin to update fees.');
+    await saveRiderFeeConfigToFirestore(next, auth.currentUser);
+  });
+  const handleShopArticlesChange = (updater: React.SetStateAction<AdminShopArticleItem[]>) => persist(async () => {
+    if (!isAdminUser(auth.currentUser)) throw new Error('Sign in as Admin to update articles.');
     const prev = shopArticlesRef.current;
-    const next = typeof updater === 'function' ? updater(prev) : updater;
-    shopArticlesRef.current = next;
-    setShopArticles(next);
-
-    const activeUser = auth.currentUser || firebaseUser;
-    if (activeUser && isAdminUser(activeUser)) {
-      void syncArticlesToFirestore(prev, next, activeUser).catch(reportSyncError);
-    } else {
-      setFirestoreSyncError('Admin Firebase authentication is required to modify Listed Articles.');
-    }
-  };
+    await syncArticlesToFirestore(prev, typeof updater === 'function' ? updater(prev) : updater, auth.currentUser);
+  });
 
   // Listen to Firebase Auth state
   useEffect(() => {
@@ -222,28 +212,38 @@ export default function App() {
       const prevUid = prevFirebaseUidRef.current;
       prevFirebaseUidRef.current = user ? user.uid : null;
       setFirebaseUser(user);
-      setAuthReady(true);
-
-      if (!user) {
-        if (prevUid) {
-          setCurrentUser(null);
-          setCurrentRider(null);
-          setRegisteredUsers([]);
-          ordersRef.current = [];
-          setOrders([]);
-        }
-        return;
+      if (prevUid !== (user?.uid ?? null)) {
+        setCurrentUser(null);
+        setCurrentRider(null);
+        setRegisteredUsers([]);
+        setOrders([]);
+        setFirestoreSyncError(null);
       }
-
+      setAuthReady(!user);
+      if (!user) return;
       try {
         const profile = await loadUserProfileFromFirestore(user.uid);
-        if (profile?.customer) {
-          setCurrentUser(profile.customer);
-        } else if (profile?.rider) {
-          setCurrentRider(profile.rider);
+        if (auth.currentUser?.uid !== user.uid) return;
+        if (profile?.isDeleted) {
+          setCurrentUser(null);
+          setCurrentRider(null);
+          await signOut(auth);
+          return;
         }
-      } catch {
-        // non-fatal on initial boot
+        if (profile?.customer) {
+          if (profile.customer.isBlocked) {
+            setCurrentUser(profile.customer);
+          } else {
+            await activateBuyerAccount(user.uid);
+            if (auth.currentUser?.uid !== user.uid) return;
+            setCurrentUser({ ...profile.customer, verificationStatus: 'Verified Buyer' });
+          }
+        }
+        if (profile?.rider) setCurrentRider(profile.rider);
+      } catch (error) {
+        if (auth.currentUser?.uid === user.uid) reportSyncError(error);
+      } finally {
+        if (auth.currentUser?.uid === user.uid) setAuthReady(true);
       }
     });
     return () => unsub();
@@ -292,7 +292,8 @@ export default function App() {
     setOrders([]);
 
     let unsubOrders: () => void = () => {};
-    if (portalRole !== 'rider' || isApprovedRiderSession) {
+    if ((portalRole !== 'rider' || isApprovedRiderSession) &&
+        !(portalRole === 'buyer' && currentUser?.uid === firebaseUser.uid && currentUser.isBlocked)) {
       unsubOrders = subscribeToOrdersForUser(
         firebaseUser,
         portalRole,
@@ -306,6 +307,12 @@ export default function App() {
 
     const unsubUserProfile = subscribeToUserProfile(firebaseUser.uid, (profile) => {
       if (!profile) return;
+      if (profile.isDeleted) {
+        setCurrentUser(null);
+        setCurrentRider(null);
+        void signOut(auth);
+        return;
+      }
       if (profile.customer && (portalRole === 'buyer' || profile.role === 'buyer')) {
         setCurrentUser(profile.customer);
       }
@@ -328,7 +335,7 @@ export default function App() {
       unsubUserProfile();
       unsubAdminUsers();
     };
-  }, [authReady, firebaseUser, currentPage, isApprovedRiderSession]);
+  }, [authReady, firebaseUser, currentPage, isApprovedRiderSession, currentUser?.isBlocked]);
 
   // Preload portal chunks during browser idle time so switching pages is instant
   React.useEffect(() => {
@@ -370,13 +377,16 @@ export default function App() {
     setAuthMode(mode);
     setAuthRole(role);
     setCurrentPage('auth');
+    window.history.pushState({}, '', role === 'admin'
+      ? location.pathname + '?page=auth'
+      : location.pathname + '?page=auth&role=' + role + '&mode=' + mode);
     window.scrollTo(0, 0);
   };
 
   const handleNavigateHome = () => {
     setCurrentPage('landing');
     if (typeof window !== 'undefined' && window.location.search) {
-      window.history.replaceState({}, '', window.location.pathname);
+      window.history.pushState({}, '', window.location.pathname);
     }
     window.scrollTo(0, 0);
   };
@@ -385,7 +395,7 @@ export default function App() {
     if (typeof window !== 'undefined') {
       const targetUrl =
         page === 'landing' ? window.location.pathname : `${window.location.pathname}?page=${page}`;
-      window.history.replaceState({}, '', targetUrl);
+      if (location.pathname + location.search !== targetUrl) window.history.pushState({}, '', targetUrl);
     }
   };
 
@@ -448,13 +458,13 @@ export default function App() {
     const activeUser = auth.currentUser || firebaseUser;
     if (activeUser) {
       try {
-        await recordUserPresenceAndActivity({
+        void recordUserPresenceAndActivity({
           user: activeUser,
           portalRole,
           sessionStatus: 'offline',
           action: 'user_logout',
           summary: `User signed out from ${portalRole} portal`,
-        });
+        }).catch(() => {});
       } catch {
         // proceed with sign-out even if network fails
       }
@@ -462,8 +472,9 @@ export default function App() {
 
     try {
       await signOut(auth);
-    } catch {
-      // ignore sign-out errors
+    } catch (error) {
+      reportSyncError(error);
+      return;
     }
 
     setCurrentUser(null);
@@ -503,9 +514,9 @@ export default function App() {
   ) : null;
 
   const handleUpdateBuyerProfile = async (updated: CustomerProfile) => {
-    setCurrentUser(updated);
-    saveLocalCustomerProfile(updated);
+
     const activeUser = auth.currentUser || firebaseUser;
+    if (!activeUser || activeUser.uid !== updated.uid) throw new Error('Sign in again to save this profile.');
     if (activeUser) {
       await saveUserProfileToFirestore({
         uid: activeUser.uid,
@@ -540,9 +551,9 @@ export default function App() {
   };
 
   const handleUpdateRiderProfile = async (updated: RiderProfile) => {
-    setCurrentRider(updated);
-    saveLocalRiderProfile(updated);
+
     const activeUser = auth.currentUser || firebaseUser;
+    if (!activeUser || activeUser.uid !== updated.uid) throw new Error('Sign in again to save this profile.');
     if (activeUser) {
       await saveUserProfileToFirestore({
         uid: activeUser.uid,
@@ -564,8 +575,12 @@ export default function App() {
         cnicNumber: updated.cnicNumber,
         homeAddress: updated.homeAddress,
         cnicFrontName: updated.cnicFrontUrl,
+        cnicFrontDataUrl: updated.cnicFrontDataUrl,
         cnicBackName: updated.cnicBackUrl,
+        cnicBackDataUrl: updated.cnicBackDataUrl,
         licenseName: updated.licenseUrl,
+        licenseDataUrl: updated.licenseDataUrl,
+        payoutAccount: updated.payoutAccount,
       });
       await logActivityToFirestore({
         user: activeUser,
@@ -598,6 +613,35 @@ export default function App() {
     });
   };
 
+  const handleAdminSetBuyerBlocked = async (
+    targetUid: string,
+    targetName: string,
+    isBlocked: boolean
+  ) => {
+    const activeUser = auth.currentUser || firebaseUser;
+    if (!activeUser || !isAdminUser(activeUser)) {
+      throw new Error('Please sign in with an authorized PakWay Admin Google account to block or unblock a Buyer.');
+    }
+    await adminSetBuyerBlocked({ targetUid, targetName, isBlocked, adminUser: activeUser });
+    setRegisteredUsers((current) => current.map((profile) => profile.uid === targetUid
+      ? {
+          ...profile,
+          isBlocked,
+          verificationStatus: isBlocked ? 'Blocked by Admin' : 'Verified Buyer',
+        }
+      : profile));
+  };
+
+  const handleAdminDeleteUser = async (targetUid: string, targetName: string) => {
+    const activeUser = auth.currentUser || firebaseUser;
+    if (!activeUser || !isAdminUser(activeUser)) {
+      throw new Error('Please sign in with an authorized PakWay Admin Google account to delete a user.');
+    }
+    const authIdentityDeleted = await adminDeleteUserAccount({ targetUid, targetName, adminUser: activeUser });
+    setRegisteredUsers((current) => current.filter((profile) => profile.uid !== targetUid));
+    return authIdentityDeleted;
+  };
+
   const portalFallback = (
     <div className="min-h-screen glass-mesh-bg flex items-center justify-center p-6">
       <div className="px-5 py-3 rounded-2xl bg-white border border-emerald-200 shadow-sm flex items-center gap-3 text-xs font-bold text-emerald-900">
@@ -615,7 +659,7 @@ export default function App() {
         <>
           {syncBanner}
           <Suspense fallback={portalFallback}>
-            <AuthPage
+            <AuthPage key={historyVersion}
               initialMode="login"
               initialRole="admin"
               onNavigateHome={handleNavigateHome}
@@ -634,6 +678,7 @@ export default function App() {
           <AdminDashboard
             orders={orders}
             onOrdersChange={handleOrdersChange}
+            onApproveCustomerRequest={handleAdminApproveSourcingRequest}
             riderFeeConfig={riderFeeConfig}
             onRiderFeeConfigChange={handleRiderFeeConfigChange}
             shopArticles={shopArticles}
@@ -645,6 +690,8 @@ export default function App() {
               await reviewOrderPayment(order, admin, approve);
             }}
             onAdminUpdateUserVerification={handleAdminUpdateUserVerification}
+            onAdminSetBuyerBlocked={handleAdminSetBuyerBlocked}
+            onAdminDeleteUser={handleAdminDeleteUser}
             onLogout={handleLogout}
             onSwitchPortal={handleSwitchPortal}
           />
@@ -661,7 +708,7 @@ export default function App() {
         <>
           {syncBanner}
           <Suspense fallback={portalFallback}>
-            <AuthPage
+            <AuthPage key={historyVersion}
               initialMode="login"
               initialRole="rider"
               onNavigateHome={handleNavigateHome}
@@ -708,12 +755,24 @@ export default function App() {
   // View 3: Overseas Customer Dashboard (requires authenticated Firebase user)
   if (currentPage === 'customer-dashboard') {
     if (!authReady) return portalFallback;
+    if (firebaseUser && currentUser?.uid === firebaseUser.uid && currentUser.isBlocked) {
+      return (
+        <div className="min-h-screen glass-mesh-bg flex items-center justify-center p-6">
+          <div className="w-full max-w-lg rounded-3xl border border-rose-200 bg-white p-8 text-center shadow-xl space-y-4">
+            <div className="mx-auto w-14 h-14 rounded-2xl bg-rose-50 text-rose-700 flex items-center justify-center text-2xl font-black">!</div>
+            <h1 className="font-display text-2xl font-extrabold text-slate-900">Buyer Account Blocked</h1>
+            <p className="text-sm leading-6 text-slate-600">PakWay Admin has blocked this Buyer account. You can contact PakWay support if you believe this was a mistake.</p>
+            <button type="button" onClick={() => void handleLogout()} className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-sm font-bold">Sign Out</button>
+          </div>
+        </div>
+      );
+    }
     if (!firebaseUser || currentUser?.uid !== firebaseUser.uid || !(currentUser.profileCompleted || currentUser.verificationStatus === 'Verified Buyer')) {
       return (
         <>
           {syncBanner}
           <Suspense fallback={portalFallback}>
-            <AuthPage
+            <AuthPage key={historyVersion}
               initialMode="login"
               initialRole="buyer"
               onNavigateHome={handleNavigateHome}
@@ -755,7 +814,7 @@ export default function App() {
                 stateProvince: '',
                 postalCode: '',
                 profileCompleted: false,
-                verificationStatus: 'Pending Admin Verification',
+                verificationStatus: 'Verified Buyer',
               }
             }
             orders={orders}
@@ -777,7 +836,7 @@ export default function App() {
       <>
         {syncBanner}
         <Suspense fallback={portalFallback}>
-          <AuthPage
+          <AuthPage key={historyVersion}
             initialMode={authMode}
             initialRole={authRole}
             onNavigateHome={handleNavigateHome}

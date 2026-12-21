@@ -7,6 +7,7 @@ import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   AlertTriangle,
+  Ban,
   Bike,
   BookOpen,
   Building2,
@@ -38,31 +39,31 @@ import {
 } from 'lucide-react';
 import {
   SourcingOrder,
-  SourcingProductItem,
   Page,
   RiderServiceFeeConfig,
   AdminShopArticleItem,
   AdminManagedUserProfile,
+  RiderWithdrawalRequest,
 } from '../types/index.ts';
 import {
   SHOP_ARTICLE_PRESET_IMAGES,
 } from '../utils/defaultShopArticles.ts';
 import { compressImageFileToDataUrl } from '../utils/imageCompression.ts';
 import { getRiderPayoutUSD, isPaymentReviewPending, isOrderPaymentVerifiedByAdmin, resolvePriceScamIssueByAdmin } from '../utils/riderDealLogic.ts';
+import { formatSourceRequestPrice, getSourceRequestEstimateUSD, getSourceRequestItems, orderCustomerName } from '../utils/sourceRequestDetails.ts';
 import { confirmVendorTransfer } from '../services/orderFulfillment.ts';
+import { markRiderWithdrawalPaid, subscribeToRiderWithdrawalRequests } from '../services/firestoreSync.ts';
+import { auth } from '../firebase.ts';
 import { PakWayLogo } from './PakWayLogo.tsx';
 
 interface AdminDashboardProps {
   orders: SourcingOrder[];
-  onOrdersChange: React.Dispatch<React.SetStateAction<SourcingOrder[]>>;
+  onOrdersChange: (update: React.SetStateAction<SourcingOrder[]>) => Promise<boolean>;
+  onApproveCustomerRequest?: (orderId: string) => Promise<void>;
   riderFeeConfig: RiderServiceFeeConfig;
-  onRiderFeeConfigChange: React.Dispatch<
-    React.SetStateAction<RiderServiceFeeConfig>
-  >;
-  shopArticles?: AdminShopArticleItem[];
-  onShopArticlesChange?: React.Dispatch<
-    React.SetStateAction<AdminShopArticleItem[]>
-  >;
+  onRiderFeeConfigChange: (config: RiderServiceFeeConfig) => Promise<boolean>;
+  shopArticles: AdminShopArticleItem[];
+  onShopArticlesChange: (update: React.SetStateAction<AdminShopArticleItem[]>) => Promise<boolean>;
   registeredUsers?: AdminManagedUserProfile[];
   onAdminUpdateUserVerification?: (
     targetUid: string,
@@ -70,6 +71,12 @@ interface AdminDashboardProps {
     targetRole: 'buyer' | 'rider' | 'admin',
     newStatus: string
   ) => Promise<void>;
+  onAdminSetBuyerBlocked?: (
+    targetUid: string,
+    targetName: string,
+    isBlocked: boolean
+  ) => Promise<void>;
+  onAdminDeleteUser?: (targetUid: string, targetName: string) => Promise<boolean>;
   onReviewPayment: (order: SourcingOrder, approve: boolean) => Promise<void>;
   onLogout: () => void;
   onSwitchPortal?: (page: Page) => void;
@@ -83,6 +90,7 @@ type AdminSection =
   | 'payment-verifications'
   | 'pakway-ledger'
   | 'rider-ledger'
+  | 'rider-withdrawals'
   | 'rider-kyc'
   | 'order-history'
   | 'shop-articles';
@@ -125,12 +133,15 @@ const INITIAL_RIDER_KYC_LIST: RiderKycApplication[] = [];
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   orders,
   onOrdersChange,
+  onApproveCustomerRequest,
   riderFeeConfig,
   onRiderFeeConfigChange,
   shopArticles,
   onShopArticlesChange,
   registeredUsers = [],
   onAdminUpdateUserVerification,
+  onAdminSetBuyerBlocked,
+  onAdminDeleteUser,
   onReviewPayment,
   onLogout,
   onSwitchPortal,
@@ -142,23 +153,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     'all' | 'pending' | 'buyers' | 'riders'
   >('all');
   const [updatingUserUid, setUpdatingUserUid] = useState<string | null>(null);
+  const [riderWithdrawalRequests, setRiderWithdrawalRequests] = useState<RiderWithdrawalRequest[]>([]);
+  const [settlingWithdrawalId, setSettlingWithdrawalId] = useState<string | null>(null);
 
-  const [localShopArticles, setLocalShopArticles] = useState<
-    AdminShopArticleItem[]
-  >([]);
-  const activeShopArticles =
-    shopArticles !== undefined ? shopArticles : localShopArticles;
-  const updateShopArticles: React.Dispatch<
-    React.SetStateAction<AdminShopArticleItem[]>
-  > = (updater) => {
-    if (onShopArticlesChange !== undefined) {
-      onShopArticlesChange(updater);
-    } else {
-      setLocalShopArticles((prev) =>
-        typeof updater === 'function' ? updater(prev) : updater
-      );
+  React.useEffect(() => {
+    const adminUser = auth.currentUser;
+    if (!adminUser) return;
+    return subscribeToRiderWithdrawalRequests(adminUser, setRiderWithdrawalRequests, (error) => {
+      setToastMessage(`Could not load Rider withdrawal requests: ${error.message}`);
+    });
+  }, []);
+
+  const pendingRiderWithdrawals = riderWithdrawalRequests.filter((request) => request.status === 'Requested');
+
+  const handleMarkRiderWithdrawalPaid = async (request: RiderWithdrawalRequest) => {
+    const net = (request.netCents / 100).toFixed(2);
+    if (!window.confirm(`Confirm you have sent $${net} USD to ${request.payoutAccount.accountTitle} (${request.payoutAccount.accountNumber}). Mark this payout as Paid?`)) return;
+    setSettlingWithdrawalId(request.id);
+    try {
+      await markRiderWithdrawalPaid(request);
+      setToastMessage(`$${net} Rider payout marked Paid. The pending amount is cleared.`);
+    } catch (error) {
+      setToastMessage(error instanceof Error ? error.message : 'Could not update Rider payout. Refresh and retry.');
+    } finally {
+      setSettlingWithdrawalId(null);
     }
   };
+
+  const activeShopArticles = shopArticles;
+  const updateShopArticles = onShopArticlesChange;
 
   // Admin Add / Edit Article List Form State (100% Manual Inputs, Zero Preset Tags or Photo Limits)
   const [editingShopId, setEditingShopId] = useState<string | null>(null);
@@ -189,9 +212,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     riderFeeConfig.extraFullDayFeeUSD,
   ]);
 
-  const [seedOrders, setSeedOrders] = useState<SourcingOrder[]>(
-    INITIAL_ADMIN_SEED_ORDERS
-  );
   const [riderKycList, setRiderKycList] = useState<RiderKycApplication[]>(
     INITIAL_RIDER_KYC_LIST
   );
@@ -199,8 +219,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Modal 1: Customer Request / Payment / Ledger Entry Full Detail
   const [inspectedOrder, setInspectedOrder] = useState<{
     order: SourcingOrder;
-    mode: 'request-detail' | 'payment-detail';
+    mode: 'request-detail' | 'payment-detail' | 'history-detail';
   } | null>(null);
+  const [approvingOrderId, setApprovingOrderId] = useState<string | null>(null);
 
   // Modal 2: Rider KYC Document Image & Identity Viewer
   const [inspectedRiderKyc, setInspectedRiderKyc] = useState<{
@@ -267,29 +288,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }, 5000);
   };
 
-  const allAdminOrders: SourcingOrder[] = [
-    ...orders,
-    ...seedOrders.filter((so) => !orders.some((o) => o.id === so.id)),
-  ];
-
-  const updateAdminOrder = (
-    orderId: string,
+  const allAdminOrders = orders;
+  const updateAdminOrder = async (
+    shown: SourcingOrder,
     updater: (order: SourcingOrder) => SourcingOrder
   ) => {
-    const existsInShared = orders.some((o) => o.id === orderId);
-    if (existsInShared) {
-      onOrdersChange((prev) =>
-        prev.map((item) => (item.id === orderId ? updater(item) : item))
-      );
-    }
-    setSeedOrders((prev) =>
-      prev.map((item) => (item.id === orderId ? updater(item) : item))
-    );
+    if (!await onOrdersChange(prev => {
+      const current = prev.find(o => o.id === shown.id);
+      if (!current || current.status !== shown.status || current.assignedRiderUid !== shown.assignedRiderUid) {
+        throw new Error('This order changed. Reopen it before submitting.');
+      }
+      return prev.map(o => o.id === shown.id ? updater(o) : o);
+    })) return false;
+    const orderId = shown.id;
     setInspectedOrder((prev) =>
       prev && prev.order.id === orderId
         ? { ...prev, order: updater(prev.order) }
         : prev
     );
+    return true;
   };
 
   // =====================================================================
@@ -301,19 +318,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         order.proposedPriceUSD ||
         order.productAmountUSD
     );
-    const hasCustomerEstimate = Boolean(
-      order.priceKnown &&
-        order.estimatedPriceUSD &&
-        order.estimatedPriceUSD > 0
-    );
+    const customerEstimateUSD = getSourceRequestEstimateUSD(order);
+    const hasCustomerEstimate = customerEstimateUSD !== undefined;
 
     if (!hasFinalizedPrice) {
       return {
         hasFinalizedPrice: false,
         hasCustomerEstimate,
-        customerEstimateUSD: hasCustomerEstimate
-          ? Number(order.estimatedPriceUSD)
-          : 0,
+        customerEstimateUSD: customerEstimateUSD || 0,
         prodUSD: 0,
         riderFeeUSD: 0,
         itemAndServiceUSD: 0,
@@ -350,9 +362,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return {
       hasFinalizedPrice: true,
       hasCustomerEstimate,
-      customerEstimateUSD: hasCustomerEstimate
-        ? Number(order.estimatedPriceUSD)
-        : 0,
+      customerEstimateUSD: customerEstimateUSD || 0,
       prodUSD,
       riderFeeUSD,
       itemAndServiceUSD,
@@ -368,52 +378,78 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // =====================================================================
   // VERIFY & REJECT HANDLERS
   // =====================================================================
-  const handleVerifyCustomerRequest = (order: SourcingOrder) => {
+  const handleVerifyCustomerRequest = async (order: SourcingOrder) => {
     if (
       order.status !== 'Pending Admin Review' &&
       order.status !== 'Rejected by Admin'
     ) {
       triggerToast(
-        `Order #${order.id} is already past initial review (${order.status}).`
+        `The order for ${orderCustomerName(order)} is already past initial review (${order.status}).`
       );
       return;
     }
-    updateAdminOrder(order.id, (item) => ({
-      ...item,
-      status: 'Approved - Live in Rider Marketplace',
-      marketplaceOpen: true,
-    }));
-    triggerToast(
-      `Order #${order.id} (${order.buyerName || 'Customer'}) VERIFIED & Activated for Riders.`
-    );
+    if (approvingOrderId || !onApproveCustomerRequest) {
+      if (!onApproveCustomerRequest) triggerToast('Admin approval service is unavailable. Refresh the Admin portal and try again.');
+      return;
+    }
+    setApprovingOrderId(order.id);
+    try {
+      await onApproveCustomerRequest(order.id);
+      setInspectedOrder((current) => current?.order.id === order.id
+        ? {
+            ...current,
+            order: {
+              ...current.order,
+              status: 'Approved - Live in Rider Marketplace',
+              marketplaceOpen: true,
+              destinationAddress: 'Private',
+            },
+          }
+        : current);
+      triggerToast(`Order for ${orderCustomerName(order)} verified and opened to Verified Riders.`);
+    } catch (error) {
+      let message = error instanceof Error ? error.message : 'Could not approve this request. Please try again.';
+      try {
+        const details = JSON.parse(message) as { error?: string };
+        if (typeof details.error === 'string') message = details.error;
+      } catch {
+        // Keep the direct server or transaction error.
+      }
+      if (/Missing or insufficient permissions/i.test(message)) {
+        message = 'Firestore denied Admin approval. Publish the current firestore.rules to the (default) database and try again.';
+      }
+      triggerToast(message);
+    } finally {
+      setApprovingOrderId((current) => current === order.id ? null : current);
+    }
   };
 
-  const handleRejectCustomerRequest = (order: SourcingOrder) => {
+  const handleRejectCustomerRequest = async (order: SourcingOrder) => {
     if (
       isOrderPaymentVerifiedByAdmin(order)
     ) {
       triggerToast(
-        `Order #${order.id} is already paid/in dispatch (${order.status}) and cannot be rejected here.`
+        `The order for ${orderCustomerName(order)} is already paid/in dispatch (${order.status}) and cannot be rejected here.`
       );
       return;
     }
-    updateAdminOrder(order.id, (item) => ({
+    if (!await updateAdminOrder(order, (item) => ({
       ...item,
       status: 'Rejected by Admin',
       marketplaceOpen: false,
-    }));
+    }))) return;
     triggerToast(
-      `Order #${order.id} (${order.buyerName || 'Customer'}) REJECTED by Admin.`
+      `Order for ${orderCustomerName(order)} rejected by Admin.`
     );
   };
 
-  const handleRemoveOrder = (order: SourcingOrder) => {
-    onOrdersChange((prev) => prev.filter((item) => item.id !== order.id));
-    setSeedOrders((prev) => prev.filter((item) => item.id !== order.id));
+  const handleRemoveOrder = async (order: SourcingOrder) => {
+    if (!window.confirm(`Permanently delete “${order.title}” for ${orderCustomerName(order)} and its private delivery record?`)) return;
+    if (!await onOrdersChange(prev => prev.filter(item => item.id !== order.id))) return;
     if (inspectedOrder?.order.id === order.id) {
       setInspectedOrder(null);
     }
-    triggerToast(`Order #${order.id} permanently removed from Admin Console.`);
+    triggerToast(`Order for ${orderCustomerName(order)} permanently deleted from Admin Console.`);
   };
 
   const [pendingReviews, setPendingReviews] = useState<Set<string>>(() => new Set());
@@ -429,8 +465,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       await onReviewPayment(order, approve);
       setInspectedOrder((prev) => prev?.order.id === order.id ? null : prev);
       triggerToast(approve
-        ? `Payment verified for #${order.id}. The rider can now send the vendor details and proof.`
-        : `Payment proof rejected for #${order.id}. The buyer can submit a new receipt.`);
+        ? `Payment verified for ${orderCustomerName(order)}. The rider can now send the vendor details and proof.`
+        : order.stripePaymentStatus === 'succeeded'
+          ? `Receipt flagged for ${orderCustomerName(order)}. Review the existing card payment before approving.`
+          : `Payment proof rejected for ${orderCustomerName(order)}. The buyer can submit a new receipt.`);
     } catch (error) {
       triggerToast(error instanceof Error ? error.message : 'Could not save this payment review. Please try again.');
     } finally {
@@ -449,17 +487,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     try {
       await confirmVendorTransfer(order);
       setInspectedOrder(null);
-      triggerToast(`Vendor payment recorded for #${order.id}. The rider can now buy the product.`);
+      triggerToast(`Vendor payment recorded for ${orderCustomerName(order)}. The rider can now buy the product.`);
     } catch (error) {
       triggerToast(error instanceof Error ? error.message : 'Could not record the vendor transfer.');
     } finally { setPayingVendor(false); }
   };
 
-  const handleAdminAdvanceTrackingStatus = (
+  const handleAdminAdvanceTrackingStatus = async (
     order: SourcingOrder,
     nextStatus: 'Purchased & In Transit via GENX' | 'Delivered'
   ) => {
-    updateAdminOrder(order.id, (item) => ({
+    if (!await updateAdminOrder(order, (item) => ({
       ...item,
       status: nextStatus,
       marketplaceOpen: false,
@@ -471,11 +509,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               minute: '2-digit',
             })}`
           : item.dispatchedAt,
-    }));
+    }))) return;
     triggerToast(
       nextStatus === 'Delivered'
-        ? `Order #${order.id} marked as Delivered & Completed!`
-        : `Order #${order.id} updated to In Transit via GENX Cargo!`
+        ? `Order for ${orderCustomerName(order)} marked as Delivered & Completed!`
+        : `Order for ${orderCustomerName(order)} updated to In Transit via GENX Cargo!`
     );
   };
 
@@ -503,6 +541,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     user: AdminManagedUserProfile,
     approve: boolean
   ) => {
+    // Buyer accounts become active at signup; Admin review here is reserved for Rider KYC.
+    if (user.role !== 'rider') {
+      triggerToast('Buyer accounts are active after signup. Only Rider KYC needs Admin review.');
+      return;
+    }
     if (!onAdminUpdateUserVerification) {
       triggerToast('Admin account verification handler is not connected.');
       return;
@@ -544,15 +587,58 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleToggleBuyerBlocked = async (user: AdminManagedUserProfile) => {
+    if (user.role !== 'buyer') return;
+    if (!onAdminSetBuyerBlocked) {
+      triggerToast('Buyer block control is not connected to the Admin service.');
+      return;
+    }
+    const nextBlocked = !user.isBlocked;
+    setUpdatingUserUid(user.uid);
+    try {
+      await onAdminSetBuyerBlocked(user.uid, user.fullName || user.email || 'Buyer', nextBlocked);
+      setInspectedUser((previous) =>
+        previous?.uid === user.uid ? { ...previous, isBlocked: nextBlocked } : previous
+      );
+      triggerToast(`Buyer account ${nextBlocked ? 'blocked' : 'unblocked'} successfully.`);
+    } catch (error) {
+      triggerToast(error instanceof Error ? error.message : 'Could not update Buyer account access.');
+    } finally {
+      setUpdatingUserUid(null);
+    }
+  };
+
+  const handleDeleteManagedUser = async (user: AdminManagedUserProfile) => {
+    if (user.role === 'admin') return;
+    if (!onAdminDeleteUser) {
+      triggerToast('User deletion is not connected to the Admin service.');
+      return;
+    }
+    const name = user.fullName || user.email || user.uid;
+    if (!window.confirm(`Remove ${name}'s account and private profile from PakWay? Their order history will remain in the audit register.`)) return;
+    setUpdatingUserUid(user.uid);
+    try {
+      const authIdentityDeleted = await onAdminDeleteUser(user.uid, name);
+      if (inspectedUser?.uid === user.uid) setInspectedUser(null);
+      triggerToast(authIdentityDeleted
+        ? `User account for ${name} was deleted.`
+        : `${name}'s private profile was removed. Firebase sign-in could not be deleted from this server, but access is blocked.`);
+    } catch (error) {
+      triggerToast(error instanceof Error ? error.message : 'Could not delete this user account.');
+    } finally {
+      setUpdatingUserUid(null);
+    }
+  };
+
   const firestoreUsersNonAdmin = registeredUsers.filter(
-    (u) => u.role !== 'admin'
+    (u) => u.role !== 'admin' && !u.isDeleted
   );
   const pendingApprovalUsersCount = firestoreUsersNonAdmin.filter((u) =>
-    (u.verificationStatus || '').toLowerCase().includes('pending')
+    u.role === 'rider' && (u.verificationStatus || '').toLowerCase().includes('pending')
   ).length;
   const firestoreRiders = registeredUsers.filter((u) => u.role === 'rider');
 
-  const handleSaveRiderServiceFeeConfig = (e: React.FormEvent) => {
+  const handleSaveRiderServiceFeeConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     const regularVal = Number(regularFeeInput);
     const extraVal = Number(extraFullDayFeeInput);
@@ -564,44 +650,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
     const cleanRegular = Number(regularVal.toFixed(2));
     const cleanExtra = Number(extraVal.toFixed(2));
-    onRiderFeeConfigChange({
+    if (!await onRiderFeeConfigChange({
       regularPerOrderFeeUSD: cleanRegular,
       extraFullDayFeeUSD: cleanExtra,
       updatedAt: new Date().toLocaleTimeString([], {
         hour: '2-digit',
         minute: '2-digit',
       }),
-    });
-    // Also update any open/in-progress orders that use a tier so their fixed fee stays synced
-    onOrdersChange((prev) =>
-      prev.map((ord) => {
-        if (ord.paymentSuccess) return ord;
-        const tier = ord.riderFeeTier || 'regular-per-order';
-        const newFee = tier === 'extra-full-day' ? cleanExtra : cleanRegular;
-        if (!ord.productAmountUSD && !ord.proposedPriceUSD) {
-          return {
-            ...ord,
-            riderServiceFeeUSD: newFee,
-          };
-        }
-        const prod = Number(ord.productAmountUSD || 0);
-        const rTotal = Number((prod + newFee).toFixed(2));
-        const pFee = Number((rTotal * 0.05).toFixed(2));
-        const gTotal = Number((rTotal + pFee).toFixed(2));
-        return {
-          ...ord,
-          riderServiceFeeUSD: newFee,
-          pakwayServiceFeeUSD: pFee,
-          proposedPriceUSD: gTotal,
-          lockedPriceUSD: ord.productPriceFinalizedByCustomer
-            ? gTotal
-            : ord.lockedPriceUSD,
-          lockedPricePKR: ord.productPriceFinalizedByCustomer
-            ? Math.round(gTotal * PKR_PER_USD)
-            : ord.lockedPricePKR,
-        };
-      })
-    );
+    })) return;
     triggerToast(
       `Admin Fixed Rider Service Fee Updated: Regular Per-Order $${cleanRegular.toFixed(2)} USD · Extra Full-Day $${cleanExtra.toFixed(2)} USD`
     );
@@ -649,7 +705,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setUploadedShopImageName('');
   };
 
-  const handleAddShopArticle = (e: React.FormEvent) => {
+  const handleAddShopArticle = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanArticleTitle = newShopName.trim();
     const cleanCustomTag = newArticleName.trim();
@@ -667,7 +723,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       : '~$30 USD';
 
     if (editingShopId) {
-      updateShopArticles((prev) =>
+      if (!await updateShopArticles((prev) =>
         prev.map((item) =>
           item.id === editingShopId
             ? {
@@ -687,7 +743,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               }
             : item
         )
-      );
+      )) return;
       triggerToast(
         `Updated Article "${cleanArticleTitle}" on the Landing Page!`
       );
@@ -711,7 +767,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       createdAt: 'Just added by Admin',
     };
 
-    updateShopArticles((prev) => [newEntry, ...prev]);
+    if (!await updateShopArticles((prev) => [newEntry, ...prev])) return;
     setNewShopName('');
     setNewArticleName('');
     setNewShopCategory('');
@@ -725,19 +781,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
   };
 
-  const handleDeleteShopArticle = (item: AdminShopArticleItem) => {
+  const handleDeleteShopArticle = async (item: AdminShopArticleItem) => {
     if (editingShopId === item.id) {
       handleCancelEditShopArticle();
     }
-    updateShopArticles((prev) => prev.filter((s) => s.id !== item.id));
+    if (!await updateShopArticles((prev) => prev.filter((s) => s.id !== item.id))) return;
     triggerToast(
       `Removed Article "${item.shopName}" from the Landing Page.`
     );
   };
 
-  const handleClearAllShopArticles = () => {
+  const handleClearAllShopArticles = async () => {
     handleCancelEditShopArticle();
-    updateShopArticles([]);
+    if (!await updateShopArticles([])) return;
     triggerToast(
       'All articles removed — the Landing Page now has 0 listed articles.'
     );
@@ -822,15 +878,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       Boolean(o.priceScamIssue?.reported)
   );
 
-  const handleResolveScamPriceIssue = (order: SourcingOrder) => {
-    updateAdminOrder(order.id, (item) =>
+  const handleResolveScamPriceIssue = async (order: SourcingOrder) => {
+    if (!await updateAdminOrder(order, (item) =>
       resolvePriceScamIssueByAdmin(
         item,
         'Admin verified Customer scam price report, penalized offending Rider quote, and re-opened order for verified Rider sourcing.'
       )
-    );
+    )) return;
     triggerToast(
-      `Scam Price Issue for Order #${order.id} resolved by Admin! Offending Rider quote cleared and order re-opened for Customer.`
+      `Price issue for ${orderCustomerName(order)} resolved by Admin. Rider quote cleared and order reopened.`
     );
   };
 
@@ -863,7 +919,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </span>
       );
     }
-    if (['Vendor Details Sent to Admin', 'Product Funds Confirmed', 'Purchased - Awaiting PakWay House Handover', 'Submitted to PakWay House'].includes(order.status)) {
+    if (['Vendor Receipt Uploaded', 'Vendor Details Sent to Admin', 'Product Funds Confirmed', 'Purchased - Awaiting PakWay House Handover', 'Submitted to PakWay House'].includes(order.status)) {
       return <span className="rounded-xl bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">{order.status === 'Product Funds Confirmed' ? 'Vendor paid' : order.status}</span>;
     }
     if (order.status === 'Purchased & In Transit via GENX') {
@@ -1020,16 +1076,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           badge: `$${ledgerTotals.riderTotalUSD.toFixed(0)}`,
           icon: Wallet,
         },
+        {
+          id: 'rider-withdrawals',
+          label: 'Rider Withdrawals',
+          badge: `${pendingRiderWithdrawals.length} Pending`,
+          icon: Landmark,
+        },
       ],
     },
   ];
 
   return (
-    <div className="min-h-screen liquid-glass-canvas text-slate-900 font-sans relative overflow-x-hidden selection:bg-emerald-500/20 selection:text-emerald-900">
+    <div className="admin-dashboard min-h-screen liquid-glass-canvas text-slate-900 font-sans relative overflow-x-hidden selection:bg-emerald-500/20 selection:text-emerald-900">
+      <style>{`
+        .admin-dashboard [class*="rounded-3xl"][class*="bg-white"] {
+          border-color: rgba(226, 232, 240, 0.82);
+          background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.98), rgba(248, 250, 252, 0.84));
+          box-shadow: 0 14px 34px -26px rgba(15, 23, 42, 0.42);
+          transition: box-shadow 180ms ease, border-color 180ms ease;
+        }
+        .admin-dashboard [class*="rounded-2xl"][class*="bg-white"][class*="border"] {
+          border-color: rgba(226, 232, 240, 0.86);
+          box-shadow: 0 8px 22px -20px rgba(15, 23, 42, 0.38);
+        }
+        .admin-dashboard [class*="rounded-3xl"][class*="bg-white"]:hover {
+          border-color: rgba(110, 231, 183, 0.8);
+          box-shadow: 0 18px 38px -28px rgba(15, 23, 42, 0.46);
+        }
+      `}</style>
       {/* ================================================================= */}
       {/* EXECUTIVE TOP NAVBAR — CLEAN, SPACIOUS, ZERO CLUTTER */}
       {/* ================================================================= */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-2xs">
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-xl border-b border-white/80 shadow-[0_8px_24px_-18px_rgba(15,23,42,0.4)]">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 h-18 flex items-center justify-between gap-4">
           {/* Left: Brand + Executive Admin Badge */}
           <div className="flex items-center gap-3.5 shrink-0">
@@ -1126,7 +1204,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {/* KPI 1: Gross Customer Escrow */}
           <div
             onClick={() => setActiveSection('payment-verifications')}
-            className={`rounded-2xl p-6 cursor-pointer flex flex-col justify-between gap-4 transition-all bg-white border shadow-2xs hover:shadow-md ${
+            className={`group relative overflow-hidden rounded-3xl p-6 cursor-pointer flex flex-col justify-between gap-4 transition-all duration-200 bg-gradient-to-br from-white via-white to-emerald-50/50 border border-white shadow-[0_12px_30px_-18px_rgba(15,23,42,0.26)] hover:-translate-y-0.5 hover:shadow-[0_18px_34px_-18px_rgba(15,23,42,0.34)] ${
               activeSection === 'payment-verifications'
                 ? 'border-emerald-600 ring-2 ring-emerald-600/15'
                 : 'border-slate-200/90 hover:border-emerald-300'
@@ -1155,7 +1233,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {/* KPI 2: PakWay 5% Service Fee Ledger */}
           <div
             onClick={() => setActiveSection('pakway-ledger')}
-            className={`rounded-2xl p-6 cursor-pointer flex flex-col justify-between gap-4 transition-all bg-white border shadow-2xs hover:shadow-md ${
+            className={`group relative overflow-hidden rounded-3xl p-6 cursor-pointer flex flex-col justify-between gap-4 transition-all duration-200 bg-gradient-to-br from-white via-white to-emerald-50/50 border border-white shadow-[0_12px_30px_-18px_rgba(15,23,42,0.26)] hover:-translate-y-0.5 hover:shadow-[0_18px_34px_-18px_rgba(15,23,42,0.34)] ${
               activeSection === 'pakway-ledger'
                 ? 'border-emerald-600 ring-2 ring-emerald-600/15'
                 : 'border-slate-200/90 hover:border-emerald-300'
@@ -1184,7 +1262,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {/* KPI 3: Rider Amount Ledger */}
           <div
             onClick={() => setActiveSection('rider-ledger')}
-            className={`rounded-2xl p-6 cursor-pointer flex flex-col justify-between gap-4 transition-all bg-white border shadow-2xs hover:shadow-md ${
+            className={`group relative overflow-hidden rounded-3xl p-6 cursor-pointer flex flex-col justify-between gap-4 transition-all duration-200 bg-gradient-to-br from-white via-white to-emerald-50/50 border border-white shadow-[0_12px_30px_-18px_rgba(15,23,42,0.26)] hover:-translate-y-0.5 hover:shadow-[0_18px_34px_-18px_rgba(15,23,42,0.34)] ${
               activeSection === 'rider-ledger'
                 ? 'border-emerald-600 ring-2 ring-emerald-600/15'
                 : 'border-slate-200/90 hover:border-emerald-300'
@@ -1212,7 +1290,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           {/* KPI 4: Article List & Rider KYC */}
           <div
             onClick={() => setActiveSection('shop-articles')}
-            className={`rounded-2xl p-6 cursor-pointer flex flex-col justify-between gap-4 transition-all bg-white border shadow-2xs hover:shadow-md ${
+            className={`group relative overflow-hidden rounded-3xl p-6 cursor-pointer flex flex-col justify-between gap-4 transition-all duration-200 bg-gradient-to-br from-white via-white to-emerald-50/50 border border-white shadow-[0_12px_30px_-18px_rgba(15,23,42,0.26)] hover:-translate-y-0.5 hover:shadow-[0_18px_34px_-18px_rgba(15,23,42,0.34)] ${
               activeSection === 'shop-articles'
                 ? 'border-emerald-600 ring-2 ring-emerald-600/15'
                 : 'border-slate-200/90 hover:border-emerald-300'
@@ -1243,7 +1321,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {/* =============================================================== */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           {/* LEFT NAVIGATION SIDEBAR (3 Cols) — GROUPED, CLEAN, SINGLE-ROW */}
-          <aside className="lg:col-span-3 bg-white rounded-3xl border border-slate-200/90 shadow-2xs p-5 space-y-6 lg:sticky lg:top-24">
+          <aside className="lg:col-span-3 bg-white/95 rounded-3xl border border-white shadow-[0_16px_42px_-28px_rgba(15,23,42,0.34)] ring-1 ring-slate-200/70 p-5 space-y-6 lg:sticky lg:top-24">
             {navGroups.map((group) => (
               <div key={group.groupTitle} className="space-y-1.5">
                 <div className="px-3 text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
@@ -1290,11 +1368,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             ))}
 
-            {/* Allied Bank Escrow Summary Card inside Sidebar */}
+            {/* Payment Escrow Summary Card inside Sidebar */}
             <div className="pt-4 border-t border-slate-100">
-              <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1.5">
+              <div className="rounded-2xl bg-gradient-to-br from-slate-50 to-emerald-50/70 border border-white shadow-inner ring-1 ring-slate-200/70 p-4 space-y-1.5">
                 <div className="flex items-center justify-between text-xs font-extrabold text-slate-900">
-                  <span>Allied Bank Escrow</span>
+                  <span>Payment Escrow</span>
                   <Building2 className="w-3.5 h-3.5 text-emerald-600" />
                 </div>
                 <div className="font-mono text-[11px] font-bold text-emerald-800">
@@ -1320,7 +1398,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 className="space-y-5"
               >
                 {/* Section Header Card */}
-                <div className="bg-white rounded-3xl border border-slate-200/90 shadow-2xs p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="bg-gradient-to-br from-white via-white to-emerald-50/40 rounded-3xl border border-white shadow-[0_14px_36px_-24px_rgba(15,23,42,0.32)] ring-1 ring-slate-200/65 p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="space-y-1">
                     <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-700">
                       <ShoppingBag className="w-3.5 h-3.5 text-emerald-600" />
@@ -1362,10 +1440,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         grandTotalPKR,
                       } = getOrderAmounts(order);
                       const delivery = getStructuredDelivery(order);
-                      const firstItem =
-                        order.items && order.items.length > 0
-                          ? order.items[0]
-                          : null;
+                      const firstItem = getSourceRequestItems(order)[0] || null;
                       const hasAttachedImage = Boolean(
                         order.sourceImage ||
                           (order.items &&
@@ -1374,22 +1449,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                       return (
                         <div
-                          key={order.id}
+                          key={order.id} data-testid={`order-${order.id}`}
                           onClick={() =>
                             setInspectedOrder({
                               order,
                               mode: 'request-detail',
                             })
                           }
-                          className="bg-white rounded-2xl border border-slate-200/90 hover:border-emerald-400 shadow-2xs p-4 sm:p-5 cursor-pointer transition-all"
+                          className="bg-gradient-to-br from-white via-white to-slate-50/60 rounded-2xl border border-white hover:border-emerald-300 ring-1 ring-slate-200/70 hover:ring-emerald-200 shadow-[0_10px_28px_-22px_rgba(15,23,42,0.42)] hover:shadow-[0_16px_32px_-22px_rgba(15,23,42,0.44)] p-4 sm:p-5 cursor-pointer transition-all duration-200"
                         >
                           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                            {/* Left Summary Info: Order ID, Customer & Product Summary */}
+                            {/* Customer, destination and product summary */}
                             <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center flex-1 min-w-0">
-                              {/* Order ID & Date */}
-                              <div className="sm:col-span-3 flex sm:block items-center justify-between">
-                                <span className="inline-flex px-2.5 py-1 rounded-lg bg-emerald-950 text-white font-mono text-xs font-extrabold">
-                                  #{order.id}
+                              <div className="sm:col-span-3 flex sm:block items-center justify-between min-w-0">
+                                <span title={orderCustomerName(order)} className="inline-block max-w-full truncate px-2.5 py-1 rounded-lg bg-emerald-950 text-white font-mono text-xs font-extrabold">
+                                  {orderCustomerName(order)}
                                 </span>
                                 <div className="text-[11px] font-semibold text-slate-500 sm:mt-1 truncate">
                                   {order.createdAt}
@@ -1399,7 +1473,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               {/* Customer & Destination Summary */}
                               <div className="sm:col-span-4 min-w-0">
                                 <div className="font-extrabold text-slate-900 text-sm truncate">
-                                  {delivery.fullName}
+                                  {delivery.fullName && delivery.fullName !== orderCustomerName(order) && delivery.fullName !== 'Private'
+                                    ? `To ${delivery.fullName}` : 'Delivery to'}
                                 </div>
                                 <div className="text-xs font-semibold text-emerald-700 truncate mt-0.5">
                                   {delivery.city ? `${delivery.city}, ` : ''}
@@ -1457,11 +1532,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 order.status === 'Rejected by Admin') && (
                                 <button
                                   type="button"
+                                  disabled={approvingOrderId === order.id}
                                   onClick={() => handleVerifyCustomerRequest(order)}
-                                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs inline-flex items-center gap-1 cursor-pointer shadow-2xs transition-colors"
+                                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-bold text-xs inline-flex items-center gap-1 cursor-pointer disabled:cursor-wait shadow-2xs transition-colors"
                                 >
                                   <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>Verify</span>
+                                  <span>{approvingOrderId === order.id ? 'Verifying…' : 'Verify'}</span>
                                 </button>
                               )}
                               {(order.status === 'Payment SS Uploaded - Pending Admin Verification' ||
@@ -1489,10 +1565,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleRemoveOrder(order)}
-                                title="Remove Order"
+                                title="Delete Order"
+                                aria-label="Delete Order"
                                 className="p-1.5 rounded-xl bg-slate-100 hover:bg-rose-600 hover:text-white text-slate-600 font-bold text-xs inline-flex items-center justify-center cursor-pointer transition-colors"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
+                                <span className="sr-only">Delete Order</span>
                               </button>
                             </div>
                           </div>
@@ -1555,13 +1633,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       const issue = order.priceScamIssue;
                       return (
                         <div
-                          key={order.id}
+                          key={order.id} data-testid={`order-${order.id}`}
                           className="liquid-glass-card rounded-3xl p-5 sm:p-6 border-2 border-rose-400/70 space-y-4 overflow-hidden"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rose-900/10 pb-3.5">
                             <div className="flex flex-wrap items-center gap-2.5">
-                              <span className="px-3 py-1 rounded-xl bg-rose-600 text-white font-mono text-xs font-extrabold">
-                                #{order.id}
+                              <span title={orderCustomerName(order)} className="px-3 py-1 rounded-xl bg-rose-600 text-white font-mono text-xs font-extrabold max-w-full truncate">
+                                {orderCustomerName(order)}
                               </span>
                               <span className="px-3 py-1 rounded-full bg-rose-100 border border-rose-300 text-xs font-extrabold text-rose-900 inline-flex items-center gap-1.5">
                                 <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
@@ -1613,7 +1691,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 Customer &amp; Product
                               </div>
                               <div className="font-extrabold text-slate-900 text-sm">
-                                {order.buyerName || 'Customer'} ({order.buyerCountry || 'Overseas'})
+                                {orderCustomerName(order)} ({order.buyerCountry || 'Overseas'})
                               </div>
                               <div className="text-slate-700 font-semibold">
                                 {order.title} · {order.targetMarket}
@@ -1671,7 +1749,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       Customer Payments &amp; Screenshot Verification ({paymentOrders.length})
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-600 max-w-2xl">
-                      Click <strong>View SS Receipt</strong> on any entry to inspect the Allied Bank deposit screenshot and verify or reject the payment.
+                      Click <strong>View SS Receipt</strong> on any entry to inspect the bank deposit screenshot and verify or reject the payment.
                     </p>
                   </div>
                   <div className="px-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200/80 text-right shrink-0">
@@ -1721,22 +1799,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                     return (
                       <div
-                        key={order.id}
+                        key={order.id} data-testid={`order-${order.id}`}
                         className="liquid-glass-card rounded-3xl p-4 sm:p-5 overflow-hidden"
                       >
                         <div className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-white to-transparent" />
                         <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
-                          <div className="md:col-span-2">
-                            <span className="inline-flex px-2.5 py-0.5 rounded-lg bg-emerald-900 text-white font-mono text-xs font-extrabold">
-                              #{order.id}
+                          <div className="md:col-span-2 min-w-0">
+                            <span title={orderCustomerName(order)} className="inline-block max-w-full truncate px-2.5 py-0.5 rounded-lg bg-emerald-900 text-white font-mono text-xs font-extrabold">
+                              {orderCustomerName(order)}
                             </span>
-                            <div className="font-bold text-slate-900 text-xs mt-1">
-                              {order.buyerName || 'Customer'}
+                            <div className="font-bold text-slate-900 text-xs mt-1 truncate">
+                              {order.title}
                             </div>
                             <div className="text-[11px] text-slate-600 font-mono truncate">
                               {order.paymentMethod === 'stripe' || order.stripePaymentIntentId
                                 ? `Stripe ${order.stripeCardBrand || 'CARD'} •••• ${order.stripeCardLast4 || '****'}`
-                                : order.bankRefNumber || 'Ref #ABL-99201'}
+                                : order.bankRefNumber || 'No bank reference'}
                             </div>
                           </div>
 
@@ -1787,30 +1865,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </div>
 
                           <div className="md:col-span-2 flex items-center md:justify-end gap-1.5 whitespace-nowrap">
-                            {order.status === 'Vendor Details Sent to Admin' && (
-                              <button type="button" onClick={() => setInspectedOrder({ order, mode: 'payment-detail' })}
-                                className="rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white">
-                                Review vendor transfer
+                            {['Vendor Receipt Uploaded', 'Vendor Details Sent to Admin'].includes(order.status) && order.vendorReceipt?.dataUrl && (
+                              <button type="button" onClick={() => setPreviewImageModal({
+                                title: 'Vendor Price Receipt',
+                                subtitle: `Rider receipt for ${orderCustomerName(order)} · ${order.title}`,
+                                fileName: order.vendorReceipt!.name,
+                                dataUrl: order.vendorReceipt!.dataUrl,
+                              })} className="rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white">
+                                View vendor receipt
                               </button>
                             )}
-                            <button
-                              type="button"
-                              disabled={!canReview(order, true)}
-                              onClick={() => handlePaymentReview(order, true)}
-                              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer shadow-xs transition-all"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Verify</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!canReview(order, false)}
-                              onClick={() => handlePaymentReview(order, false)}
-                              className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-300/80 text-rose-800 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer transition-all"
-                            >
-                              <XCircle className="w-3.5 h-3.5" />
-                              <span>Reject</span>
-                            </button>
+                            {['Vendor Receipt Uploaded', 'Vendor Details Sent to Admin'].includes(order.status) ? (
+                              <span className="rounded-xl bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-800">
+                                Receipt shared · no review required
+                              </span>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={!canReview(order, true)}
+                                  onClick={() => handlePaymentReview(order, true)}
+                                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer shadow-xs transition-all"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>Verify</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!canReview(order, false)}
+                                  onClick={() => handlePaymentReview(order, false)}
+                                  className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-300/80 text-rose-800 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer transition-all"
+                                >
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  <span>Reject</span>
+                                </button>
+                              </>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -1932,7 +2022,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       getOrderAmounts(order);
                     return (
                       <div
-                        key={order.id}
+                        key={order.id} data-testid={`order-${order.id}`}
                         className="liquid-glass-card rounded-3xl p-4 sm:p-5 overflow-hidden"
                       >
                         <div className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-white to-transparent" />
@@ -1942,12 +2032,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <span className="font-extrabold text-slate-900 text-xs">
                                 #PKW-FEE-0{idx + 1}
                               </span>
-                              <span className="px-2 py-0.5 rounded-md bg-emerald-900 text-white text-[10px] font-extrabold">
-                                #{order.id}
+                              <span title={orderCustomerName(order)} className="px-2 py-0.5 rounded-md bg-emerald-900 text-white text-[10px] font-extrabold truncate">
+                                {orderCustomerName(order)}
                               </span>
                             </div>
                             <div className="font-bold text-slate-900 text-xs mt-1 truncate">
-                              {order.buyerName || 'Customer'} ·{' '}
+                              {order.title} ·{' '}
                               <span className="font-normal text-slate-600">
                                 {order.buyerCountry || 'Overseas'}
                               </span>
@@ -2136,7 +2226,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     } = getOrderAmounts(order);
                     return (
                       <div
-                        key={order.id}
+                        key={order.id} data-testid={`order-${order.id}`}
                         className="liquid-glass-card rounded-3xl p-4 sm:p-5 overflow-hidden"
                       >
                         <div className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-white to-transparent" />
@@ -2147,8 +2237,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <span className="truncate">
                                 {order.assignedRiderName || 'Assigned Rider'}
                               </span>
-                              <span className="font-mono text-[11px] font-extrabold text-emerald-800 shrink-0">
-                                (#{order.id})
+                              <span title={orderCustomerName(order)} className="font-mono text-[11px] font-extrabold text-emerald-800 shrink-0 max-w-[50%] truncate">
+                                ({orderCustomerName(order)})
                               </span>
                             </div>
                             <div className="text-[11px] text-slate-600 mt-0.5 truncate">
@@ -2177,6 +2267,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                           <div className="md:col-span-2">
                             {renderCompactStatusBadge(order)}
+                            {order.withdrawal && (
+                              <div className="mt-2 inline-flex rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[10px] font-bold text-amber-800">
+                                Rider payout {order.withdrawal.status} · ${(order.withdrawal.netCents / 100).toFixed(2)} net
+                              </div>
+                            )}
                           </div>
 
                           <div className="md:col-span-3 flex items-center md:justify-end gap-1.5 whitespace-nowrap">
@@ -2223,6 +2318,78 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {/* ============================================================= */}
             {/* SECTION 01B: USER PROFILES & ACCOUNT VERIFICATION APPROVALS */}
             {/* ============================================================= */}
+            {activeSection === 'rider-withdrawals' && (
+              <motion.section
+                key="sec-rider-withdrawals"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="space-y-5"
+                aria-label="Rider withdrawal requests"
+              >
+                <div className="rounded-3xl border border-slate-200/90 bg-white p-6 shadow-2xs sm:p-7">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div>
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-emerald-700">
+                        <Landmark className="h-3.5 w-3.5" /> Rider payouts
+                      </div>
+                      <h2 className="mt-1 font-display text-xl font-extrabold text-slate-900 sm:text-2xl">Withdrawal requests</h2>
+                      <p className="mt-1 max-w-2xl text-sm text-slate-600">Review the Rider&apos;s saved payout account and exact net amount. After sending the money outside PakWay, mark it Paid to clear the pending balance.</p>
+                    </div>
+                    <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800">{pendingRiderWithdrawals.length} pending</span>
+                  </div>
+                </div>
+
+                {riderWithdrawalRequests.length === 0 ? (
+                  <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-10 text-center">
+                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-200 bg-emerald-50 text-emerald-700"><Wallet className="h-5 w-5" /></div>
+                    <h3 className="mt-3 font-display font-bold text-slate-900">No Rider withdrawal requests yet</h3>
+                    <p className="mt-1 text-sm text-slate-500">New requests will appear here after Riders submit their payout details.</p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {riderWithdrawalRequests.map((request) => (
+                      <article key={request.id} data-testid={`withdrawal-${request.id}`} className="rounded-3xl border border-slate-200/90 bg-white p-5 shadow-2xs sm:p-6">
+                        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-emerald-700">{request.riderName} · {request.targetMarket}</p>
+                            <h3 className="mt-1 break-words font-display text-lg font-bold text-slate-900">{request.title}</h3>
+                            <p className="mt-1 text-xs text-slate-500">Customer: {request.buyerName} · Order {request.orderId}</p>
+                          </div>
+                          <span className={`rounded-full border px-3 py-1 text-xs font-bold ${request.status === 'Paid' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>{request.status}</span>
+                        </div>
+                        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                          <div className="rounded-2xl bg-slate-50 p-4">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Payout method</p>
+                            <p className="mt-1 font-semibold capitalize text-slate-900">{request.payoutAccount.method === 'bank' ? `Bank · ${request.payoutAccount.bankName}` : request.payoutAccount.method}</p>
+                          </div>
+                          <div className="rounded-2xl bg-slate-50 p-4">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Account holder</p>
+                            <p className="mt-1 break-words font-semibold text-slate-900">{request.payoutAccount.accountTitle}</p>
+                          </div>
+                          <div className="rounded-2xl bg-slate-50 p-4 sm:col-span-2">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">IBAN / account / wallet number</p>
+                            <p className="mt-1 break-all font-mono font-semibold text-slate-900">{request.payoutAccount.accountNumber}</p>
+                          </div>
+                        </div>
+                        <div className="mt-4 flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+                          <div className="grid grid-cols-3 gap-5 text-xs sm:gap-8">
+                            <div><p className="text-slate-500">Earned</p><p className="mt-1 font-mono font-bold text-slate-900">${(request.grossCents / 100).toFixed(2)}</p></div>
+                            <div><p className="text-slate-500">5% fee</p><p className="mt-1 font-mono font-bold text-rose-700">−${(request.feeCents / 100).toFixed(2)}</p></div>
+                            <div><p className="text-slate-500">Send to Rider</p><p className="mt-1 font-mono text-base font-extrabold text-emerald-800">${(request.netCents / 100).toFixed(2)}</p></div>
+                          </div>
+                          {request.status === 'Requested' && (
+                            <button type="button" disabled={Boolean(settlingWithdrawalId)} onClick={() => void handleMarkRiderWithdrawalPaid(request)} className="rounded-xl bg-emerald-800 px-5 py-3 text-sm font-bold text-white transition hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-60">
+                              {settlingWithdrawalId === request.id ? 'Updating payout…' : 'Mark as paid'}
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </motion.section>
+            )}
+
             {activeSection === 'user-verifications' && (
               <motion.section
                 key="sec-user-verifications"
@@ -2238,10 +2405,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <span>Registered Buyers &amp; Riders</span>
                     </div>
                     <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900">
-                      User Profiles &amp; Account Approvals ({firestoreUsersNonAdmin.length})
+                      Buyer &amp; Rider Accounts ({firestoreUsersNonAdmin.length})
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-600 max-w-2xl">
-                      Inspect each user&apos;s exact entered profile details, delivery address, CNIC/ID documents, and approve or reject their account in real time.
+                      Buyer accounts are active after signup. Review their submitted profile details here; use this section to approve or reject Rider KYC.
                     </p>
                   </div>
 
@@ -2249,7 +2416,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {(
                       [
                         { id: 'all', label: `All (${firestoreUsersNonAdmin.length})` },
-                        { id: 'pending', label: `Pending (${pendingApprovalUsersCount})` },
+                        { id: 'pending', label: `Rider KYC (${pendingApprovalUsersCount})` },
                         {
                           id: 'buyers',
                           label: `Buyers (${firestoreUsersNonAdmin.filter((u) => u.role === 'buyer').length})`,
@@ -2280,7 +2447,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   const filteredUsers = firestoreUsersNonAdmin
                     .filter((u) => {
                       if (userFilterTab === 'pending') {
-                        return (u.verificationStatus || '').toLowerCase().includes('pending');
+                        return u.role === 'rider' && (u.verificationStatus || '').toLowerCase().includes('pending');
                       }
                       if (userFilterTab === 'buyers') return u.role === 'buyer';
                       if (userFilterTab === 'riders') return u.role === 'rider';
@@ -2300,7 +2467,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           No Users Found in This View
                         </h3>
                         <p className="text-xs text-slate-600">
-                          When Buyers or Riders sign up (via Google or email) and save their profiles, their exact details appear here for Admin verification.
+                          Buyer accounts activate after signup. Rider accounts appear here for Admin KYC review.
                         </p>
                       </div>
                     );
@@ -2308,16 +2475,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                   return filteredUsers.map((user) => {
                     const isVerified =
+                      user.role === 'buyer' ||
                       user.verificationStatus === 'Verified Buyer' ||
                       user.verificationStatus === 'KYC Verified';
                     const isRejected = (user.verificationStatus || '')
                       .toLowerCase()
                       .includes('rejected');
+                    const isBlocked = user.role === 'buyer' && user.isBlocked === true;
                     const isBusy = updatingUserUid === user.uid;
 
                     return (
                       <div
-                        key={user.uid}
+                        key={user.uid} data-testid={`account-${user.uid}`}
                         onClick={() => setInspectedUser(user)}
                         className="bg-white rounded-3xl border border-slate-200/90 hover:border-emerald-400 shadow-2xs hover:shadow-md p-6 space-y-4 cursor-pointer transition-all"
                       >
@@ -2336,21 +2505,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 </span>
                                 <span
                                   className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold border ${
-                                    isVerified
+                                    isBlocked
+                                      ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                      : isVerified
                                       ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                                       : isRejected
                                       ? 'bg-rose-50 border-rose-200 text-rose-800'
                                       : 'bg-amber-50 border-amber-200 text-amber-900'
                                   }`}
                                 >
-                                  {isVerified ? (
+                                  {isBlocked ? (
+                                    <Ban className="w-3.5 h-3.5 text-rose-600" />
+                                  ) : isVerified ? (
                                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                                   ) : isRejected ? (
                                     <XCircle className="w-3.5 h-3.5 text-rose-600" />
                                   ) : (
                                     <Clock className="w-3.5 h-3.5 text-amber-600" />
                                   )}
-                                  <span>{user.verificationStatus}</span>
+                                  <span>{isBlocked ? 'Blocked Buyer' : user.role === 'buyer' ? 'Verified Buyer' : user.verificationStatus}</span>
                                 </span>
                                 <span
                                   className={`inline-flex items-center gap-1 text-[11px] font-bold ${
@@ -2396,7 +2569,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <Eye className="w-3.5 h-3.5 text-emerald-700" />
                               <span>Details</span>
                             </button>
-                            <button
+                            {user.role === 'buyer' && <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleToggleBuyerBlocked(user)}
+                              className={`px-3.5 py-2 rounded-xl disabled:opacity-50 border text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                                isBlocked
+                                  ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800'
+                                  : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-800'
+                              }`}
+                            >
+                              {isBlocked ? <UserCheck className="w-3.5 h-3.5" /> : <Ban className="w-3.5 h-3.5" />}
+                              <span>{isBlocked ? 'Unblock Buyer' : 'Block Buyer'}</span>
+                            </button>}
+                            {user.role !== 'admin' && <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleDeleteManagedUser(user)}
+                              className="px-3.5 py-2 rounded-xl disabled:opacity-50 bg-white hover:bg-rose-50 border border-rose-200 text-rose-800 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-all"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Delete User</span>
+                            </button>}
+                            {user.role === 'rider' && <button
                               type="button"
                               disabled={isBusy || isVerified}
                               onClick={() => handleManagedUserDecision(user, true)}
@@ -2406,8 +2601,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <span>
                                 {user.role === 'rider' ? 'Approve KYC' : 'Approve Account'}
                               </span>
-                            </button>
-                            <button
+                            </button>}
+                            {user.role === 'rider' && <button
                               type="button"
                               disabled={isBusy || isRejected}
                               onClick={() => handleManagedUserDecision(user, false)}
@@ -2415,7 +2610,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             >
                               <XCircle className="w-3.5 h-3.5" />
                               <span>Reject</span>
-                            </button>
+                            </button>}
                           </div>
                         </div>
 
@@ -2650,7 +2845,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             CNIC Front
                           </div>
                           <div className="font-mono font-bold text-slate-800 truncate mt-0.5">
-                            {riderUser.cnicFrontName || 'Not uploaded'}
+                            {riderUser.cnicFrontDataUrl ? <button type="button" onClick={() => setPreviewImageModal({ title: 'Rider KYC document', fileName: riderUser.cnicFrontName || 'Document', dataUrl: riderUser.cnicFrontDataUrl })}>{riderUser.cnicFrontName}</button> : riderUser.cnicFrontName || 'Not uploaded'}
                           </div>
                         </div>
                         <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3">
@@ -2658,7 +2853,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             CNIC Back
                           </div>
                           <div className="font-mono font-bold text-slate-800 truncate mt-0.5">
-                            {riderUser.cnicBackName || 'Not uploaded'}
+                            {riderUser.cnicBackDataUrl ? <button type="button" onClick={() => setPreviewImageModal({ title: 'Rider KYC document', fileName: riderUser.cnicBackName || 'Document', dataUrl: riderUser.cnicBackDataUrl })}>{riderUser.cnicBackName}</button> : riderUser.cnicBackName || 'Not uploaded'}
                           </div>
                         </div>
                         <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3">
@@ -2666,7 +2861,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             Driving License
                           </div>
                           <div className="font-mono font-bold text-slate-800 truncate mt-0.5">
-                            {riderUser.licenseName || 'Not uploaded'}
+                            {riderUser.licenseDataUrl ? <button type="button" onClick={() => setPreviewImageModal({ title: 'Rider KYC document', fileName: riderUser.licenseName || 'Document', dataUrl: riderUser.licenseDataUrl })}>{riderUser.licenseName}</button> : riderUser.licenseName || 'Not uploaded'}
                           </div>
                         </div>
                       </div>
@@ -2826,10 +3021,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <span>Complete Audit Register</span>
                     </div>
                     <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900">
-                      Master Customer Order &amp; Split Ledger History ({allAdminOrders.length})
+                        Master Customer Order &amp; Split Ledger History ({allAdminOrders.length})
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-600 max-w-2xl">
-                      Combined register showing Customer Request, Rider Amount, PakWay 5% Service Fee, and Grand Total with Verify &amp; Reject controls.
+                      Read-only audit history of customer requests, rider amounts, PakWay 5% service fees, and totals. Open Details to inspect an order.
                     </p>
                   </div>
                   <div className="px-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200/80 text-right shrink-0">
@@ -2849,7 +3044,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div className="col-span-2">Grand Total</div>
                   <div className="col-span-2">Status</div>
                   <div className="col-span-3 text-right">
-                    Details · Verify · Reject
+                    Details
                   </div>
                 </div>
 
@@ -2877,17 +3072,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     } = getOrderAmounts(order);
                     return (
                       <div
-                        key={order.id}
+                        key={order.id} data-testid={`order-${order.id}`}
                         className="liquid-glass-card rounded-3xl p-4 sm:p-5 overflow-hidden"
                       >
                         <div className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-white to-transparent" />
                         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
                           <div className="md:col-span-3 min-w-0">
-                            <span className="inline-flex px-2.5 py-0.5 rounded-lg bg-emerald-900 text-white font-mono text-xs font-extrabold">
-                              #{order.id}
+                            <span title={orderCustomerName(order)} className="inline-block max-w-full truncate px-2.5 py-0.5 rounded-lg bg-emerald-900 text-white font-mono text-xs font-extrabold">
+                              {orderCustomerName(order)}
                             </span>
                             <div className="font-bold text-slate-900 text-xs mt-1 truncate">
-                              {order.buyerName || 'Customer'}
+                              {order.buyerCountry || 'Overseas'}
                             </div>
                             <div className="text-[11px] text-slate-600 line-clamp-1">
                               {order.title}
@@ -2932,45 +3127,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             {renderCompactStatusBadge(order)}
                           </div>
 
-                          <div className="md:col-span-3 flex items-center md:justify-end gap-1.5 whitespace-nowrap">
+                      <div className="md:col-span-3 flex items-center md:justify-end gap-1.5 whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() =>
                                 setInspectedOrder({
                                   order,
-                                  mode: 'request-detail',
+                                  mode: 'history-detail',
                                 })
                               }
                               className="px-2.5 py-1.5 rounded-xl liquid-glass-subcard hover:bg-white text-slate-800 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
                             >
                               <Eye className="w-3.5 h-3.5 text-emerald-700" />
                               <span>Details</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={Boolean(order.paymentScreenshot || order.depositSlip) && !canReview(order, true)}
-                              onClick={() =>
-                                order.paymentScreenshot || order.depositSlip
-                                  ? handlePaymentReview(order, true)
-                                  : handleVerifyCustomerRequest(order)
-                              }
-                              className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer shadow-xs"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Verify</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={Boolean(order.paymentScreenshot || order.depositSlip) && !canReview(order, false)}
-                              onClick={() =>
-                                order.paymentScreenshot || order.depositSlip
-                                  ? handlePaymentReview(order, false)
-                                  : handleRejectCustomerRequest(order)
-                              }
-                              className="px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-300/80 text-rose-800 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <XCircle className="w-3.5 h-3.5" />
-                              <span>Reject</span>
                             </button>
                           </div>
                         </div>
@@ -3657,7 +3826,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                       {activeShopArticles.map((article) => (
                         <div
-                          key={article.id}
+                          key={article.id} data-testid={`article-${article.id}`}
                           className="rounded-3xl bg-white border border-slate-200/90 hover:border-emerald-300 p-5 flex flex-col justify-between gap-4 shadow-2xs transition-all"
                         >
                           <div className="flex items-start gap-3.5">
@@ -3761,21 +3930,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.97, opacity: 0 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-5xl max-h-[92vh] flex flex-col rounded-3xl bg-white overflow-hidden shadow-2xl border border-slate-200"
+              className="w-full max-w-7xl max-h-[94vh] flex flex-col rounded-3xl bg-white overflow-hidden shadow-2xl border border-slate-200"
             >
               {/* Fixed Top Executive Bar */}
               <div className="px-6 py-4 bg-white border-b border-slate-200/90 flex items-center justify-between gap-4 shrink-0">
                 <div className="flex items-center gap-3.5 min-w-0">
-                  <span className="px-3 py-1.5 rounded-xl bg-emerald-950 text-white font-mono text-xs font-extrabold tracking-tight shrink-0">
-                    #{inspectedOrder.order.id}
+                  <span title={orderCustomerName(inspectedOrder.order)} className="px-3 py-1.5 rounded-xl bg-emerald-950 text-white font-mono text-xs font-extrabold tracking-tight shrink-0 max-w-[45%] truncate">
+                    {orderCustomerName(inspectedOrder.order)}
                   </span>
                   <div className="min-w-0">
-                    <h3 className="font-display text-base sm:text-lg font-extrabold text-slate-900 truncate">
-                      {inspectedOrder.mode === 'payment-detail'
+                    <h3 className="font-display text-base sm:text-lg font-extrabold text-slate-900 whitespace-normal break-words leading-snug">
+                      {inspectedOrder.mode === 'history-detail'
+                        ? 'Order History Details'
+                        : inspectedOrder.mode === 'payment-detail'
                         ? 'Escrow Deposit Receipt (SS) & Ledger Verification'
                         : 'Customer Sourcing Request — Form & Address Sheet'}
                     </h3>
-                    <div className="text-xs font-medium text-slate-500 truncate">
+                  <div className="text-xs font-medium text-slate-500 whitespace-normal break-words">
                       Submitted {inspectedOrder.order.createdAt} · Lahore Sourcing Hub
                     </div>
                   </div>
@@ -3804,27 +3975,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     grandTotalUSD,
                     grandTotalPKR,
                   } = getOrderAmounts(inspectedOrder.order);
-                  const productList: SourcingProductItem[] =
-                    inspectedOrder.order.items &&
-                    inspectedOrder.order.items.length > 0
-                      ? inspectedOrder.order.items
-                      : [
-                          {
-                            id: `${inspectedOrder.order.id}-item-1`,
-                            productType: 'Custom Sourcing Item',
-                            title: inspectedOrder.order.title,
-                            details: inspectedOrder.order.description,
-                            targetMarket:
-                              inspectedOrder.order.targetMarket || 'Lahore',
-                            quantity: inspectedOrder.order.quantity || 1,
-                            priceKnown: Boolean(
-                              inspectedOrder.order.priceKnown
-                            ),
-                            estimatedPriceUSD:
-                              inspectedOrder.order.estimatedPriceUSD,
-                            sourceImage: inspectedOrder.order.sourceImage,
-                          },
-                        ];
+                  const productList = getSourceRequestItems(inspectedOrder.order);
 
                   const isMultiItemTier = productList.length > 1;
                   const configuredTierFeeUSD = isMultiItemTier
@@ -3836,15 +3987,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   return (
                     <>
                       {/* 4-Column Executive Order Summary Strip */}
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                         <div className="rounded-2xl bg-white border border-slate-200/90 px-4 py-3 shadow-2xs">
                           <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                             Customer &amp; Country
                           </div>
-                          <div className="text-sm font-extrabold text-slate-900 truncate mt-0.5">
+                          <div className="text-sm font-extrabold text-slate-900 break-words mt-0.5">
                             {delivery.fullName}
                           </div>
-                          <div className="text-xs font-semibold text-emerald-700 truncate">
+                          <div className="text-xs font-semibold text-emerald-700 break-words">
                             {delivery.country}
                           </div>
                         </div>
@@ -3857,7 +4008,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             {productList.length}{' '}
                             {productList.length === 1 ? 'Product' : 'Products'}
                           </div>
-                          <div className="text-xs font-semibold text-slate-500">
+                          <div className="text-xs font-semibold text-slate-500 break-words leading-relaxed">
                             Total Qty: {inspectedOrder.order.quantity} · Lahore Hub
                           </div>
                         </div>
@@ -3885,7 +4036,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               ? `$${prodUSD.toFixed(2)} USD`
                               : 'Pending Quote'}
                           </div>
-                          <div className="text-xs font-semibold text-slate-500 truncate">
+                          <div className="text-xs font-semibold text-slate-500 break-words leading-relaxed">
                             {hasFinalizedPrice
                               ? `Total: $${grandTotalUSD.toFixed(2)} (PKR ${grandTotalPKR.toLocaleString()})`
                               : 'Rider will quote on portal'}
@@ -3927,7 +4078,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                       <span className="px-2.5 py-1 rounded-lg bg-emerald-700 text-white font-mono text-xs font-extrabold">
                                         Item #{i + 1}
                                       </span>
-                                      <span className="font-display text-base font-extrabold text-slate-900">
+                                      <span className="font-display text-base font-extrabold text-slate-900 break-words">
                                         {item.title || 'Custom Product'}
                                       </span>
                                     </div>
@@ -3938,13 +4089,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     </span>
                                   </div>
 
+                                  {item.priceKnown && typeof item.estimatedPriceUSD === 'number' && (
+                                    <div className="text-sm font-bold text-emerald-800 break-words">
+                                      Buyer&apos;s estimated product price: ${formatSourceRequestPrice(item.estimatedPriceUSD)} USD
+                                    </div>
+                                  )}
+
                                   {/* Crisp 2x2 Aligned Specification Grid (Zero Truncation) */}
                                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                     <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200/80">
                                       <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                                         Product Type
                                       </div>
-                                      <div className="text-xs sm:text-sm font-extrabold text-emerald-900 mt-0.5">
+                                      <div className="text-sm font-extrabold text-emerald-900 mt-0.5 break-words leading-relaxed">
                                         {item.productType || 'Custom'}
                                       </div>
                                     </div>
@@ -3953,7 +4110,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                       <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                                         Product Name
                                       </div>
-                                      <div className="text-xs sm:text-sm font-extrabold text-slate-900 mt-0.5">
+                                      <div className="text-sm font-extrabold text-slate-900 mt-0.5 break-words leading-relaxed">
                                         {item.title}
                                       </div>
                                     </div>
@@ -3962,7 +4119,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                       <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                                         Sourcing City
                                       </div>
-                                      <div className="text-xs sm:text-sm font-extrabold text-emerald-800 mt-0.5 flex items-center gap-1">
+                                      <div className="text-sm font-extrabold text-emerald-800 mt-0.5 flex items-center gap-1 break-words">
                                         <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                                         <span>Lahore Only</span>
                                       </div>
@@ -3972,7 +4129,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                       <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                                         Quantity
                                       </div>
-                                      <div className="font-mono text-xs sm:text-sm font-extrabold text-slate-900 mt-0.5">
+                                      <div className="font-mono text-sm font-extrabold text-slate-900 mt-0.5 break-words">
                                         {item.quantity}{' '}
                                         {item.quantity === 1 ? 'Unit' : 'Units'}
                                       </div>
@@ -3984,7 +4141,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                                       Product Details &amp; Custom Specifications
                                     </div>
-                                    <p className="text-xs sm:text-sm font-semibold text-slate-800 leading-relaxed">
+                                    <p className="text-sm font-semibold text-slate-800 leading-7 break-words whitespace-pre-wrap">
                                       {item.details || 'Standard market sourcing specification.'}
                                     </p>
                                   </div>
@@ -3995,7 +4152,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                       onClick={() =>
                                         setPreviewImageModal({
                                           title: `Product #${i + 1}: ${item.title} (${item.productType})`,
-                                          subtitle: `Order #${inspectedOrder.order.id} · Customer: ${delivery.fullName}`,
+                                          subtitle: `Customer: ${orderCustomerName(inspectedOrder.order)}`,
                                           fileName: item.sourceImage!.name,
                                           dataUrl: item.sourceImage!.dataUrl,
                                         })
@@ -4018,7 +4175,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                           <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
                                             Attached Product Reference Photo
                                           </div>
-                                          <div className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                                          <div className="text-xs sm:text-sm font-extrabold text-slate-900 break-all">
                                             {item.sourceImage.name}
                                           </div>
                                         </div>
@@ -4046,12 +4203,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </div>
 
                           {/* Rider Visibility Footer inside Left Card */}
-                          <div className="px-5 py-3 bg-emerald-50/60 border-t border-emerald-100 flex items-center justify-between text-[11px] text-emerald-900">
+                          <div className="px-5 py-3 bg-emerald-50/60 border-t border-emerald-100 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] text-emerald-900">
                             <span className="font-bold">
                               Shared with Lahore Riders:
                             </span>
                             <span className="font-semibold text-emerald-700">
-                              Product Type, Specification &amp; Reference Photo Only
+                              Product Type, Specification, Price Estimate &amp; Reference Photo Only
                             </span>
                           </div>
                         </div>
@@ -4080,7 +4237,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                                   Recipient Full Name
                                 </div>
-                                <div className="text-xs sm:text-sm font-extrabold text-slate-900 mt-0.5 truncate">
+                                <div className="text-sm font-extrabold text-slate-900 mt-0.5 break-words leading-relaxed">
                                   {delivery.fullName}
                                 </div>
                               </div>
@@ -4089,7 +4246,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                                   WhatsApp / Phone
                                 </div>
-                                <div className="font-mono text-xs sm:text-sm font-extrabold text-emerald-800 mt-0.5 truncate">
+                                <div className="font-mono text-sm font-extrabold text-emerald-800 mt-0.5 break-words leading-relaxed">
                                   {delivery.phone}
                                 </div>
                               </div>
@@ -4098,7 +4255,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                                   Street Address &amp; House No.
                                 </div>
-                                <div className="text-xs sm:text-sm font-bold text-slate-900 mt-0.5">
+                                <div className="text-sm font-bold text-slate-900 mt-0.5 break-words whitespace-pre-wrap leading-relaxed">
                                   {delivery.streetAddress}
                                 </div>
                               </div>
@@ -4107,7 +4264,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                                   Apt / Suite / Unit
                                 </div>
-                                <div className="text-xs sm:text-sm font-bold text-slate-900 mt-0.5 truncate">
+                                <div className="text-sm font-bold text-slate-900 mt-0.5 break-words leading-relaxed">
                                   {delivery.aptSuite || '—'}
                                 </div>
                               </div>
@@ -4116,7 +4273,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                                   City &amp; State
                                 </div>
-                                <div className="text-xs sm:text-sm font-bold text-slate-900 mt-0.5 truncate">
+                                <div className="text-sm font-bold text-slate-900 mt-0.5 break-words leading-relaxed">
                                   {delivery.city}
                                   {delivery.stateProvince
                                     ? `, ${delivery.stateProvince}`
@@ -4128,7 +4285,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                                   Postal / ZIP Code
                                 </div>
-                                <div className="font-mono text-xs sm:text-sm font-extrabold text-slate-900 mt-0.5">
+                                <div className="font-mono text-sm font-extrabold text-slate-900 mt-0.5 break-words">
                                   {delivery.postalCode}
                                 </div>
                               </div>
@@ -4137,7 +4294,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
                                   Destination Country
                                 </div>
-                                <div className="text-xs sm:text-sm font-extrabold text-emerald-800 mt-0.5 truncate">
+                                <div className="text-sm font-extrabold text-emerald-800 mt-0.5 break-words leading-relaxed">
                                   {delivery.country}
                                 </div>
                               </div>
@@ -4174,7 +4331,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     inspectedOrder.order.paymentScreenshot ||
                     inspectedOrder.order.depositSlip;
 
-                  if (!hasFinalizedPrice && inspectedOrder.mode === 'request-detail') {
+                  if (!hasFinalizedPrice && (inspectedOrder.mode === 'request-detail' || inspectedOrder.mode === 'history-detail')) {
                     return null;
                   }
 
@@ -4230,7 +4387,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               {inspectedOrder.order.paymentMethod === 'stripe' ||
                               inspectedOrder.order.stripePaymentIntentId
                                 ? 'STRIPE CARD ESCROW RECEIPT'
-                                : 'ALLIED BANK ESCROW RECEIPT'}
+                                : 'BANK TRANSFER ESCROW RECEIPT'}
                             </span>
                             <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-[10px]">
                               {ss ? 'Receipt Attached' : 'Awaiting Receipt'}
@@ -4258,8 +4415,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             type="button"
                             onClick={() =>
                               setPreviewImageModal({
-                                title: `Payment Deposit Screenshot — Order #${inspectedOrder.order.id}`,
-                                subtitle: `Customer: ${inspectedOrder.order.buyerName || 'Customer'}`,
+                                title: 'Payment Deposit Screenshot',
+                                subtitle: `Customer: ${orderCustomerName(inspectedOrder.order)}`,
                                 fileName: ss.name,
                                 dataUrl: ss.dataUrl,
                               })
@@ -4285,7 +4442,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 >
                   Close Window
                 </button>
-                <div className="flex flex-wrap items-center gap-2.5">
+                {inspectedOrder.mode !== 'history-detail' && ['Vendor Receipt Uploaded', 'Vendor Details Sent to Admin'].includes(inspectedOrder.order.status) ? (
+                  <span className="rounded-xl bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800">
+                    Rider sent the vendor receipt. No Admin verification is required.
+                  </span>
+                ) : inspectedOrder.mode !== 'history-detail' && <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
                     disabled={Boolean(inspectedOrder.mode === 'payment-detail' || inspectedOrder.order.paymentScreenshot || inspectedOrder.order.depositSlip) && !canReview(inspectedOrder.order, false)}
@@ -4305,12 +4466,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span>Reject Request</span>
                   </button>
 
-                  {inspectedOrder.order.status === 'Vendor Details Sent to Admin' ? (
-                    <button type="button" disabled={payingVendor} onClick={() => void markVendorPaid(inspectedOrder.order)}
-                      className="rounded-xl bg-emerald-700 px-5 py-2.5 text-xs font-bold text-white">
-                      Confirm direct vendor transfer · ${(inspectedOrder.order.productAmountUSD ?? inspectedOrder.order.riderQuotedProductPriceUSD ?? 0).toFixed(2)}
-                    </button>
-                  ) : inspectedOrder.order.status === 'Submitted to PakWay House' ? (
+                  {inspectedOrder.order.status === 'Submitted to PakWay House' ? (
                     <button
                       type="button"
                       onClick={() =>
@@ -4344,10 +4500,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <CheckCircle2 className="w-4 h-4" />
                       <span>Order Completed ✓</span>
                     </span>
+                  ) : inspectedOrder.order.status === 'Approved - Live in Rider Marketplace' ? (
+                    <span className="px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Live for Verified Riders</span>
+                    </span>
                   ) : (
                     <button
                       type="button"
-                      disabled={Boolean(inspectedOrder.mode === 'payment-detail' || inspectedOrder.order.paymentScreenshot || inspectedOrder.order.depositSlip) && !canReview(inspectedOrder.order, true)}
+                      disabled={approvingOrderId === inspectedOrder.order.id || (Boolean(inspectedOrder.mode === 'payment-detail' || inspectedOrder.order.paymentScreenshot || inspectedOrder.order.depositSlip) && !canReview(inspectedOrder.order, true))}
                       onClick={() => {
                         if (
                           inspectedOrder.mode === 'payment-detail' ||
@@ -4365,11 +4526,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         {inspectedOrder.mode === 'payment-detail' ||
                         (inspectedOrder.order.paymentScreenshot || inspectedOrder.order.depositSlip)
                           ? 'Verify Payment'
-                          : 'Verify & Approve'}
+                          : approvingOrderId === inspectedOrder.order.id ? 'Approving…' : 'Verify & Approve'}
                       </span>
                     </button>
                   )}
-                </div>
+                </div>}
               </div>
             </motion.div>
           </motion.div>
@@ -4662,7 +4823,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       {inspectedUser.role} Account
                     </span>
                     <span className="px-2.5 py-0.5 rounded-lg bg-white/10 text-[11px] font-bold text-slate-200">
-                      {inspectedUser.verificationStatus}
+                      {inspectedUser.role === 'buyer'
+                        ? inspectedUser.isBlocked ? 'Blocked · buyer access disabled' : 'Active · No Admin approval required'
+                        : inspectedUser.verificationStatus}
                     </span>
                     <span className="text-[11px] font-semibold text-emerald-300">
                       {inspectedUser.sessionStatus === 'online' ? '● Online' : '○ Offline'}
@@ -4723,7 +4886,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </span>
                       <span className="font-bold text-slate-900">
                         {inspectedUser.profileCompleted ? 'Completed' : 'Incomplete'} ·{' '}
-                        {inspectedUser.verificationStatus}
+                        {inspectedUser.role === 'buyer' ? 'Active Buyer' : inspectedUser.verificationStatus}
                       </span>
                     </div>
                   </div>
@@ -4915,7 +5078,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             CNIC Front
                           </span>
                           <span className="font-mono font-bold text-slate-800 break-all">
-                            {inspectedUser.cnicFrontName || 'Not uploaded'}
+                            {inspectedUser.cnicFrontDataUrl ? <button type="button" onClick={() => setPreviewImageModal({ title: 'Rider KYC document', fileName: inspectedUser.cnicFrontName || 'Document', dataUrl: inspectedUser.cnicFrontDataUrl })}>{inspectedUser.cnicFrontName}</button> : inspectedUser.cnicFrontName || 'Not uploaded'}
                           </span>
                         </div>
                         <div className="p-3 rounded-xl bg-white border border-slate-200">
@@ -4923,7 +5086,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             CNIC Back
                           </span>
                           <span className="font-mono font-bold text-slate-800 break-all">
-                            {inspectedUser.cnicBackName || 'Not uploaded'}
+                            {inspectedUser.cnicBackDataUrl ? <button type="button" onClick={() => setPreviewImageModal({ title: 'Rider KYC document', fileName: inspectedUser.cnicBackName || 'Document', dataUrl: inspectedUser.cnicBackDataUrl })}>{inspectedUser.cnicBackName}</button> : inspectedUser.cnicBackName || 'Not uploaded'}
                           </span>
                         </div>
                         <div className="p-3 rounded-xl bg-white border border-slate-200">
@@ -4931,7 +5094,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             Driving License
                           </span>
                           <span className="font-mono font-bold text-slate-800 break-all">
-                            {inspectedUser.licenseName || 'Not uploaded'}
+                            {inspectedUser.licenseDataUrl ? <button type="button" onClick={() => setPreviewImageModal({ title: 'Rider KYC document', fileName: inspectedUser.licenseName || 'Document', dataUrl: inspectedUser.licenseDataUrl })}>{inspectedUser.licenseName}</button> : inspectedUser.licenseName || 'Not uploaded'}
                           </span>
                         </div>
                       </div>
@@ -4959,7 +5122,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       Close Window
                     </button>
 
-                    <div className="flex flex-wrap items-center gap-2.5">
+                    {inspectedUser.role === 'buyer' && (
+                      <button
+                        type="button"
+                        disabled={modalBusy}
+                        onClick={() => void handleToggleBuyerBlocked(inspectedUser)}
+                        className={`px-5 py-2.5 rounded-xl disabled:opacity-50 border text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                          inspectedUser.isBlocked
+                            ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800'
+                            : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-800'
+                        }`}
+                      >
+                        {inspectedUser.isBlocked ? <UserCheck className="w-4 h-4" /> : <Ban className="w-4 h-4" />}
+                        <span>{inspectedUser.isBlocked ? 'Unblock Buyer' : 'Block Buyer'}</span>
+                      </button>
+                    )}
+
+                    {inspectedUser.role !== 'admin' && (
+                      <button
+                        type="button"
+                        disabled={modalBusy}
+                        onClick={() => void handleDeleteManagedUser(inspectedUser)}
+                        className="px-4 py-2.5 rounded-xl disabled:opacity-50 bg-white hover:bg-rose-50 border border-rose-200 text-rose-800 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                        <span>Delete User</span>
+                      </button>
+                    )}
+
+                    {inspectedUser.role === 'rider' && <div className="flex flex-wrap items-center gap-2.5">
                       <button
                         type="button"
                         disabled={modalBusy || modalRejected}
@@ -4982,7 +5173,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             : 'Verify & Approve Account'}
                         </span>
                       </button>
-                    </div>
+                    </div>}
                   </div>
                 );
               })()}

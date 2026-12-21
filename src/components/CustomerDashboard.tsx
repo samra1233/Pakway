@@ -1,12 +1,13 @@
 import {
   confirmBuyerOrderDeal,
+  releaseBuyerOrderRider,
   sendOrderChatMessage,
   submitBuyerDepositProof,
 } from '../services/firestoreSync.ts';
-import { submitBuyerStripePaymentProof } from '../services/stripeSync.ts';
 import { confirmParcelReceived } from '../services/orderFulfillment.ts';
 import { auth } from '../firebase.ts';
 import { StripeCardCheckout, StripeConfirmedMeta } from './StripeCardCheckout.tsx';
+import { PaymentInvoice } from './PaymentInvoice.tsx';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -23,6 +24,7 @@ import {
   Upload,
   UserCheck,
   Building2,
+  Landmark,
   MapPin,
   LogOut,
   ShieldCheck,
@@ -67,19 +69,21 @@ import {
   isBankDepositDue,
   isPaymentReviewPending,
   isOrderPaymentVerifiedByAdmin,
-  releaseRiderOnDealNotMade,
   reportRiderPriceScamToAdmin,
   resolveAutomaticRiderFeeTier,
   resolveOrderAutomaticRiderTier,
 } from '../utils/riderDealLogic.ts';
 import { compressImageFileToDataUrl } from '../utils/imageCompression.ts';
+import { orderCustomerName } from '../utils/sourceRequestDetails.ts';
 import { PakWayLogo } from './PakWayLogo.tsx';
+
+const ESCROW_IBAN = 'PK36ABPA0001480010048291';
 
 interface CustomerDashboardProps {
   onSubmitOrder: (order: SourcingOrder) => Promise<void>;
   user: CustomerProfile;
   orders: SourcingOrder[];
-  onOrdersChange: React.Dispatch<React.SetStateAction<SourcingOrder[]>>;
+  onOrdersChange: (update: React.SetStateAction<SourcingOrder[]>) => Promise<boolean>;
   riderFeeConfig: RiderServiceFeeConfig;
   shopArticles?: AdminShopArticleItem[];
   onUpdateProfile?: (updated: CustomerProfile) => Promise<void> | void;
@@ -116,7 +120,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
   onLogout,
 }) => {
   const adminListedArticles = shopArticles ?? [];
-  const isBuyerApproved = user.verificationStatus === 'Verified Buyer';
+  const isBuyerApproved = user.profileCompleted || user.verificationStatus === 'Verified Buyer';
   const isProfileIncomplete = !user.profileCompleted && !user.streetAddress;
   // Active sub-page inside Customer Portal
   const [subPage, setSubPage] = useState<CustomerSubPage>(() =>
@@ -256,7 +260,8 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
     ? depositAttachment.file
     : null;
   const selectedStatus = selectedOrder?.status;
-  const depositDue = selectedStatus !== undefined && isBankDepositDue(selectedStatus);
+  const paidCardReview = selectedStatus === 'Payment Rejected by Admin' && selectedOrder?.stripePaymentStatus === 'succeeded';
+  const depositDue = selectedStatus !== undefined && isBankDepositDue(selectedStatus) && !paidCardReview;
   const showNegotiation = selectedStatus === 'In Chat & Price Negotiation' ||
     selectedStatus === 'Quote Received - Action Required' ||
     selectedStatus === 'Price Scam Issue - Transferred to Admin';
@@ -264,7 +269,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
   const trackable = Boolean(selectedOrder && (isPaymentReviewPending(selectedOrder.status) ||
     isOrderPaymentVerifiedByAdmin(selectedOrder)));
   React.useEffect(() => {
-    if (subPage === 'tracking' && selectedStatus && !trackable && !depositDue) {
+    if (subPage === 'tracking' && selectedStatus && !trackable && !depositDue && !paidCardReview) {
       setSubPage('history');
       return;
     }
@@ -275,11 +280,11 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
     if (
       subPage === 'payment-deposit' &&
       selectedStatus &&
-      trackable
+      (trackable || paidCardReview)
     ) {
       setSubPage('tracking');
     }
-  }, [selectedStatus, showNegotiation, depositDue, subPage, trackable]);
+  }, [selectedStatus, showNegotiation, depositDue, subPage, trackable, paidCardReview]);
 
   const navigateToSubPage = (page: CustomerSubPage, orderId?: string) => {
     if (orderId) {
@@ -315,9 +320,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
   const handleSelectAdminArticleForRequest = (article: AdminShopArticleItem) => {
     if (!isBuyerApproved) {
       triggerToast(
-        user.verificationStatus === 'Rejected by Admin'
-          ? 'Your Buyer account was rejected by Admin. Please update your details in My Profile and wait for approval before creating a request.'
-          : 'Your account is pending PakWay Admin approval. You can select articles and submit requests once Admin approves your account.'
+        'Complete your buyer profile to select articles and submit a sourcing request.'
       );
       return;
     }
@@ -431,9 +434,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
 
     if (!isBuyerApproved) {
       setFormError(
-        user.verificationStatus === 'Rejected by Admin'
-          ? 'Your Buyer account was rejected by Admin. Please update your details in My Profile and resubmit for Admin approval before creating a request.'
-          : 'Your Buyer account is awaiting PakWay Admin approval. You will be able to submit sourcing requests as soon as Admin approves your account.'
+        'Complete your buyer profile before submitting a source request.'
       );
       return;
     }
@@ -487,7 +488,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
       return;
     }
 
-    const orderId = `PW-${Math.floor(1000 + Math.random() * 9000)}`;
+    const orderId = `PW-${crypto.randomUUID()}`;
     const totalQty = productItems.reduce(
       (sum, item) => sum + (Number(item.quantity) || 1),
       0
@@ -545,7 +546,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
         postalCode: deliveryAddress.postalCode.trim(),
         country: deliveryAddress.country.trim(),
       },
-      buyerName: deliveryAddress.fullName.trim() || user.fullName || user.email || 'Buyer',
+      buyerName: deliveryAddress.fullName.trim() || user.fullName?.trim() || 'Customer',
       buyerCountry: deliveryAddress.country.trim() || user.country || 'International',
       status: 'Pending Admin Review',
       createdAt: 'Just now',
@@ -589,7 +590,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
     setSubPage('history');
     window.scrollTo(0, 0);
     triggerToast(
-      `Request #${orderId} submitted and added to your Order History!`
+      `Request for ${orderCustomerName(createdOrder)} submitted and added to your Order History!`
     );
   };
 
@@ -682,21 +683,23 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
     (selectedOrder.status === 'In Chat & Price Negotiation' ||
       selectedOrder.status === 'Quote Received - Action Required'));
 
-  const handleDealNotMadeSwitchRider = () => {
+  const handleDealNotMadeSwitchRider = async () => {
     if (!selectedOrder || !canSwitchRider) return;
+    const buyer = auth.currentUser;
+    if (!buyer) {
+      triggerToast('Sign in again before switching Riders.');
+      return;
+    }
     const previousRiderName =
       selectedOrder.assignedRiderName || 'Current Rider';
-    const releasedOrder = releaseRiderOnDealNotMade(selectedOrder);
+    try {
+      await releaseBuyerOrderRider(selectedOrder.id, buyer);
+    } catch (error) {
+      triggerToast(error instanceof Error ? error.message : 'Could not switch Riders. Refresh the order and try again.');
+      return;
+    }
 
-    onOrdersChange((prev) =>
-      prev.map((item) => (item.id === selectedOrder.id ? releasedOrder : item))
-    );
-
-    setProductPriceDraft(
-      releasedOrder.estimatedPriceUSD
-        ? String(releasedOrder.estimatedPriceUSD)
-        : ''
-    );
+    setProductPriceDraft(selectedOrder.estimatedPriceUSD ? String(selectedOrder.estimatedPriceUSD) : '');
     setPriceFinalError('');
     setScamReasonInput('');
     setChatInput('');
@@ -704,14 +707,14 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
     setSubPage('history');
     window.scrollTo(0, 0);
     triggerToast(
-      `Deal Not Made with ${previousRiderName}. Rider lock released — you can now choose another Rider from the list!`
+      `Deal Not Made with ${previousRiderName}. Rider lock released — your request is live for other verified riders.`
     );
   };
 
   // =====================================================================
   // REPORT WRONG / SCAM PRICE FROM RIDER -> TRANSFER ISSUE TO ADMIN
   // =====================================================================
-  const handleReportScamPriceToAdmin = (presetReason?: string) => {
+  const handleReportScamPriceToAdmin = async (presetReason?: string) => {
     if (!selectedOrder) return;
     const reportedScamPrice =
       Number(productPriceDraft) ||
@@ -738,16 +741,16 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
       selectedOrder.estimatedPriceUSD
     );
 
-    onOrdersChange((prev) =>
+    if (!await onOrdersChange((prev) =>
       prev.map((item) => item.id === selectedOrder.id
         ? { ...updated, riderQuotedProductPriceUSD: item.riderQuotedProductPriceUSD }
         : item)
-    );
+    )) return;
 
     setScamReasonInput('');
     setPriceFinalError('');
     triggerToast(
-      `Scam / Wrong Price Issue for Order #${selectedOrder.id} ($${reportedScamPrice.toFixed(2)} USD) has been transferred to Admin for immediate action!`
+      `Price issue for ${orderCustomerName(selectedOrder)} ($${reportedScamPrice.toFixed(2)} USD) sent to Admin for review.`
     );
   };
 
@@ -845,22 +848,9 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
   };
 
   const handleStripePaymentVerified = async (
-    receiptPng: UploadedDoc,
     meta: StripeConfirmedMeta
   ) => {
     if (!selectedOrder) return;
-    const buyer = auth.currentUser;
-    if (!buyer) {
-      throw new Error('Sign in again before finalizing your Stripe order payment.');
-    }
-
-    await submitBuyerStripePaymentProof(selectedOrder.id, buyer, receiptPng, {
-      paymentIntentId: meta.paymentIntentId,
-      paymentStatus: meta.paymentStatus,
-      cardBrand: meta.cardBrand,
-      cardLast4: meta.cardLast4,
-      receiptUrl: meta.receiptUrl,
-    });
     setDepositAttachment(null);
     setPaymentError('');
     navigateToSubPage('tracking', selectedOrder.id);
@@ -876,14 +866,19 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
     try {
       if (!auth.currentUser) throw new Error('Sign in again to confirm delivery.');
       await confirmParcelReceived(order.id, auth.currentUser);
-      triggerToast(`Order #${order.id} has been marked as completed.`);
+      triggerToast(`Order for ${orderCustomerName(order)} marked as completed.`);
     } catch (error) {
       triggerToast(error instanceof Error ? error.message : 'Could not confirm delivery.');
     }
   };
 
-  const handleCopyIban = () => {
-    navigator.clipboard?.writeText('PK36ABPA0001480010048291');
+  const handleCopyIban = async () => {
+    try {
+      await navigator.clipboard.writeText(ESCROW_IBAN);
+    } catch {
+      triggerToast('Copy failed. Select and copy the IBAN shown on this page.');
+      return;
+    }
     setCopiedIban(true);
     setTimeout(() => setCopiedIban(false), 2500);
   };
@@ -1054,9 +1049,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                   onClick={() => {
                     if (!isBuyerApproved) {
                       triggerToast(
-                        user.verificationStatus === 'Rejected by Admin'
-                          ? 'Your account was rejected by Admin. Please update & resubmit your profile first.'
-                          : 'Your account is pending Admin approval. You can submit requests once Admin approves your account.'
+                        'Complete your buyer profile before submitting a source request.'
                       );
                       navigateToSubPage('create-request');
                       return;
@@ -1102,9 +1095,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                       Account Verification: {user.verificationStatus}
                     </div>
                     <p className="text-xs text-slate-700">
-                      {user.verificationStatus === 'Rejected by Admin'
-                        ? 'Your account verification was rejected by Admin. Update your delivery address, phone number, and ID document in My Profile and resubmit for approval.'
-                        : 'Your account has been sent to PakWay Admin for approval. Once Admin approves your account, Request New Source will unlock automatically.'}
+                      Complete your buyer profile to submit a sourcing request. Admin reviews each request after submission.
                     </p>
                   </div>
                 </div>
@@ -1159,6 +1150,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                     const isPending = order.status === 'Pending Admin Review';
                     const isOrderRejected = order.status === 'Rejected by Admin';
                     const isPaymentRejected = order.status === 'Payment Rejected by Admin';
+                    const rejectedCard = isPaymentRejected && order.stripePaymentStatus === 'succeeded';
                     const isScamIssueTransferred =
                       order.status === 'Price Scam Issue - Transferred to Admin';
                     const isActive =
@@ -1178,19 +1170,19 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                       order.status === 'Payment Verified - Ready to Purchase & Ship';
                     const isInTransitGenx =
                       order.status === 'Purchased & In Transit via GENX';
-                    const purchaseStage = ['Vendor Details Sent to Admin', 'Product Funds Confirmed', 'Purchased - Awaiting PakWay House Handover', 'Submitted to PakWay House'].includes(order.status);
+                    const purchaseStage = ['Vendor Receipt Uploaded', 'Vendor Details Sent to Admin', 'Product Funds Confirmed', 'Purchased - Awaiting PakWay House Handover', 'Submitted to PakWay House'].includes(order.status);
                     const isPaymentSubmittedOrVerified = isPaymentPendingVerify || isOrderPaymentVerifiedByAdmin(order);
                     const isCompleted = order.status === 'Delivered';
 
                     return (
                       <div
-                        key={order.id}
+                        key={order.id} data-testid={`order-${order.id}`}
                         className="glass-panel rounded-3xl p-6 sm:p-7 space-y-5 border border-emerald-500/20"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-4">
-                          <div className="flex items-center gap-2.5">
-                            <span className="px-3 py-1 rounded-xl bg-emerald-900 text-white font-mono text-xs font-bold">
-                              #{order.id}
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span title={orderCustomerName(order)} className="px-3 py-1 rounded-xl bg-emerald-900 text-white font-mono text-xs font-bold truncate">
+                              {orderCustomerName(order)}
                             </span>
                             <span className="text-xs font-semibold text-slate-500">
                               {order.createdAt}
@@ -1218,7 +1210,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                             {isPaymentRejected && (
                               <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-rose-100 border border-rose-300 text-xs font-extrabold text-rose-900">
                                 <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
-                                <span>Status: Payment Rejected — Re-upload SS</span>
+                                <span>{rejectedCard ? 'Card payment received · Contact Admin for review' : 'Status: Payment Rejected — Re-upload SS'}</span>
                               </span>
                             )}
                             {isScamIssueTransferred && (
@@ -1404,7 +1396,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                               </div>
                             )}
 
-                            {(isDepositDue || isPaymentRejected) && (
+                            {(isDepositDue || (isPaymentRejected && !rejectedCard)) && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1421,7 +1413,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                               </button>
                             )}
 
-                            {(isPaymentSubmittedOrVerified || isCompleted) && (
+                            {(isPaymentSubmittedOrVerified || isCompleted || rejectedCard) && (
                               <button
                                 type="button"
                                 onClick={() => navigateToSubPage('tracking', order.id)}
@@ -1504,7 +1496,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-stretch">
                   {adminListedArticles.map((article) => (
                     <div
-                      key={article.id}
+                      key={article.id} data-testid={`article-${article.id}`}
                       className="rounded-2xl bg-white border border-slate-200/90 hover:border-emerald-400 shadow-2xs hover:shadow-md overflow-hidden flex flex-col justify-between transition-all"
                     >
                       <div>
@@ -1615,9 +1607,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                       Sourcing Requests Locked — Account Status: {user.verificationStatus}
                     </h3>
                     <p className="text-xs text-slate-700 leading-relaxed">
-                      {user.verificationStatus === 'Rejected by Admin'
-                        ? 'Your account verification was rejected by Admin. Update your profile & ID document and resubmit for approval before submitting a sourcing request.'
-                        : 'New Buyer accounts require PakWay Admin approval first. Once Admin approves your account, this form unlocks automatically.'}
+                      Complete your buyer profile to unlock source requests. Admin reviews each submitted request.
                     </p>
                   </div>
                 </div>
@@ -2324,8 +2314,8 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
 
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-500">
-                          <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-mono text-[10px] font-bold">
-                            #{selectedOrder.id}
+                          <span title={orderCustomerName(selectedOrder)} className="px-2 py-0.5 rounded-md bg-slate-900 text-white font-mono text-[10px] font-bold max-w-full truncate">
+                            {orderCustomerName(selectedOrder)}
                           </span>
                           <span className="font-semibold text-slate-700">
                             {selectedOrder.targetMarket}
@@ -2775,7 +2765,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
             animate={{ opacity: 1, y: 0 }}
             className="space-y-6"
           >
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => navigateToSubPage('history')}
@@ -2784,262 +2774,137 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                 <ArrowLeft className="w-4 h-4 text-emerald-600" />
                 <span>Back to Order History</span>
               </button>
-              <span className="text-xs font-bold text-emerald-800 uppercase tracking-wider">
-                Step 4 · Separate Bank Deposit &amp; Mandatory Screenshot (SS) Page
-              </span>
+              <span className="text-xs font-semibold text-emerald-800">Step 4 · Payment</span>
             </div>
 
-            <div className="glass-panel rounded-[2.25rem] p-6 sm:p-9 space-y-7 border-2 border-emerald-500/30">
-              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200/80 pb-5">
-                <div>
-                  <div className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-700">
-                    <Building2 className="w-4 h-4 text-emerald-600" />
-                    <span>Official Allied Bank Escrow Deposit</span>
-                  </div>
-                  <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">
-                    Send Payment &amp; Attach Mandatory Screenshot (SS)
-                  </h1>
-                </div>
-
-                <div className="px-5 py-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-right">
-                  <div className="text-[11px] font-bold uppercase text-emerald-800">
-                    Final Locked Amount (incl. 5% PakWay Fee)
-                  </div>
-                  <div className="font-mono text-xl font-extrabold text-emerald-700">
-                    ${(selectedOrder.lockedPriceUSD || 0).toFixed(2)} USD · PKR{' '}
-                    {(selectedOrder.lockedPricePKR || 0).toLocaleString()}
-                  </div>
-                </div>
-              </div>
-
-              {/* Mandatory SS Error Alert if user tries to submit without attaching SS */}
-              {paymentError && (
-                <div role="alert" className="p-4 rounded-2xl bg-rose-50 border-2 border-rose-300 text-xs sm:text-sm font-extrabold text-rose-700 flex items-center gap-2.5">
-                  <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
-                  <span>{paymentError}</span>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-3" aria-label="Payment methods">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPaymentMethodTab('bank');
-                    setPaymentError('');
-                  }}
-                  className={`rounded-xl px-4 py-2 text-sm font-semibold transition-colors cursor-pointer ${
-                    paymentMethodTab === 'bank'
-                      ? 'bg-emerald-700 text-white shadow-xs'
-                      : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  Bank deposit
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPaymentMethodTab('stripe');
-                    setPaymentError('');
-                  }}
-                  className={`rounded-xl px-4 py-2 text-sm font-semibold transition-colors cursor-pointer inline-flex items-center gap-2 ${
-                    paymentMethodTab === 'stripe'
-                      ? 'bg-emerald-700 text-white shadow-xs'
-                      : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  <CreditCard className="w-4 h-4" />
-                  <span>Card payment (Stripe)</span>
-                </button>
-                <span className="text-sm text-slate-600">
-                  {paymentMethodTab === 'stripe'
-                    ? 'Pay securely in USD with Visa, Mastercard, or debit card via Stripe.'
-                    : 'Transfer to Allied Bank Escrow & attach screenshot, or switch to Card payment (Stripe).'}
+            <div data-testid="payment-panel" className="rounded-[2rem] border border-slate-200/90 bg-white p-3.5 shadow-[0_14px_45px_-24px_rgba(6,78,59,0.22)] sm:p-6">
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-3 px-1 pt-1 sm:mb-6">
+                <h1 className="font-display text-xl font-bold tracking-tight text-slate-900 sm:text-[28px]">
+                  Complete payment
+                </h1>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
+                  <ShieldCheck className="size-4" /> <span className="hidden sm:inline">Secure checkout</span>
+                  <span className="sm:hidden">Secure</span>
                 </span>
               </div>
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Left: Bank Deposit / Escrow Summary Card */}
-                {paymentMethodTab === 'stripe' ? (
-                  <div className="rounded-3xl bg-slate-900 text-white p-6 space-y-4">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                        Stripe Escrow Breakdown
-                      </span>
-                      <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-[11px] font-bold">
-                        Stripe Protected
-                      </span>
-                    </div>
-
-                    <div className="space-y-2.5 text-xs sm:text-sm">
-                      <div className="flex justify-between py-2 border-b border-white/10">
-                        <span className="text-slate-400">Order Reference:</span>
-                        <span className="font-mono font-bold text-white">#{selectedOrder.id}</span>
-                      </div>
-                      <div className="flex justify-between py-2 border-b border-white/10">
-                        <span className="text-slate-400">Item + Rider Service Subtotal:</span>
-                        <span className="font-mono font-bold text-white">
-                          $
-                          {(
-                            (selectedOrder.productAmountUSD ?? 0) +
-                            (selectedOrder.riderServiceFeeUSD ?? 0)
-                          ).toFixed(2)} USD
-                        </span>
-                      </div>
-                      <div className="flex justify-between py-2 border-b border-white/10 text-emerald-300 font-bold">
-                        <span>PakWay Escrow Fee (5%):</span>
-                        <span className="font-mono">
-                          +${(selectedOrder.pakwayServiceFeeUSD ?? 0).toFixed(2)} USD
-                        </span>
-                      </div>
-                      <div className="flex justify-between pt-2 text-base font-extrabold text-white">
-                        <span>Total Card Charge (USD):</span>
-                        <span className="font-mono text-emerald-400">
-                          ${(selectedOrder.lockedPriceUSD || 0).toFixed(2)} USD
-                        </span>
-                      </div>
-                    </div>
-
-                    <p className="text-xs text-slate-300 leading-relaxed pt-2 border-t border-white/10">
-                      Funds stay protected in PakWay Escrow until your Lahore Rider buys the item, uploads the shop bill, and hands the parcel over to NexGen Worldwide Logistic Services.
-                    </p>
+              <div className="grid gap-6 md:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] lg:gap-8">
+                <PaymentInvoice order={selectedOrder} />
+                <div className="min-w-0 px-1 pb-1 md:py-1">
+                  <h2 className="font-display text-base font-bold text-slate-900">Payment method</h2>
+                  <div role="group" aria-label="Payment methods" className="mt-3 grid grid-cols-2 gap-1 rounded-2xl bg-slate-100 p-1">
+                    {([
+                      ['bank', 'Bank deposit', Building2],
+                      ['stripe', 'Card payment', CreditCard],
+                    ] as const).map(([method, label, Icon]) => (
+                      <button
+                        key={method}
+                        type="button"
+                        aria-pressed={paymentMethodTab === method}
+                        disabled={submittingDeposit}
+                        onClick={() => {
+                          setPaymentMethodTab(method);
+                          setPaymentError('');
+                        }}
+                        className={`inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl px-1 py-2 text-xs font-semibold transition-colors focus-visible:outline-emerald-600 sm:text-sm ${
+                          paymentMethodTab === method
+                            ? 'bg-white text-emerald-800 shadow-sm ring-1 ring-slate-200/70'
+                            : 'text-slate-600 hover:text-emerald-800'
+                        }`}
+                      >
+                        <Icon className="size-4 shrink-0" />
+                        <span>{label}{method === 'stripe' && <span className="sr-only"> (Stripe)</span>}</span>
+                      </button>
+                    ))}
                   </div>
-                ) : (
-                  <div className="rounded-3xl bg-slate-900 text-white p-6 space-y-4">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                        Bank Account Details
-                      </span>
-                      <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-[11px] font-bold">
-                        Allied Bank Escrow
-                      </span>
+                  {paymentMethodTab === 'stripe' ? (
+                    <div className="mt-5 space-y-3">
+                      <p className="text-sm text-slate-600">Pay in USD by credit or debit card via Stripe.</p>
+                      <StripeCardCheckout
+                        orderId={selectedOrder.id}
+                        orderTitle={selectedOrder.title}
+                        amountUSD={selectedOrder.lockedPriceUSD || 0}
+                        onPaymentVerified={handleStripePaymentVerified}
+                      />
                     </div>
-
-                    <div className="space-y-2.5 text-xs sm:text-sm">
-                      <div className="flex justify-between py-2 border-b border-white/10">
-                        <span className="text-slate-400">Bank Name:</span>
-                        <span className="font-bold text-white">Allied Bank Limited (ABL)</span>
-                      </div>
-                      <div className="flex justify-between py-2 border-b border-white/10">
-                        <span className="text-slate-400">Account Title:</span>
-                        <span className="font-bold text-white">PakWay Global Escrow</span>
-                      </div>
-                      <div className="flex items-center justify-between py-2 border-b border-white/10">
-                        <span className="text-slate-400">IBAN Number:</span>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-bold text-emerald-400">
-                            PK36ABPA0001480010048291
+                  ) : (
+                    <form onSubmit={handleSubmitPaymentWithMandatorySS} className="mt-5 space-y-5">
+                      <section aria-label="Bank account details" className="rounded-[1.25rem] border border-slate-200 p-4">
+                        <div className="flex items-center gap-3">
+                          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-emerald-700">
+                            <Landmark className="size-5" />
                           </span>
+                          <div>
+                            <h3 className="text-sm font-bold text-slate-900">Bank Transfer Account</h3>
+                            <p className="mt-0.5 text-xs text-slate-600">Account title · PakWay Global Escrow</p>
+                          </div>
+                        </div>
+                        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-semibold tracking-wider text-slate-500">IBAN</p>
+                            <p className="mt-1 select-all font-mono text-[13px] font-semibold text-slate-900 wrap-anywhere sm:text-sm">{ESCROW_IBAN}</p>
+                          </div>
                           <button
                             type="button"
                             onClick={handleCopyIban}
-                            className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold text-white cursor-pointer flex items-center gap-1"
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
                           >
-                            {copiedIban ? (
-                              <>
-                                <Check className="w-3 h-3 text-emerald-400" />
-                                <span>Copied</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3 h-3" />
-                                <span>Copy</span>
-                              </>
-                            )}
+                            {copiedIban ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+                            <span aria-live="polite">{copiedIban ? 'Copied' : 'Copy'}</span>
                           </button>
                         </div>
-                      </div>
-                      <div className="flex justify-between py-1.5 text-xs text-slate-300">
-                        <span>Product + Rider Service Subtotal:</span>
-                        <span className="font-mono font-bold">
-                          $
-                          {(
-                            (selectedOrder.productAmountUSD ?? 0) +
-                            (selectedOrder.riderServiceFeeUSD ?? 0)
-                          ).toFixed(2)}
-                        </span>
-                      </div>
-                      <div className="flex justify-between py-1 text-xs text-emerald-300 font-bold">
-                        <span>PakWay Service Fee (5%):</span>
-                        <span className="font-mono">
-                          +${(selectedOrder.pakwayServiceFeeUSD ?? 0).toFixed(2)}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
+                      </section>
 
-                {/* Right: Bank Deposit Screenshot Form OR Stripe Card Checkout */}
-                {paymentMethodTab === 'stripe' ? (
-                  <StripeCardCheckout
-                    orderId={selectedOrder.id}
-                    orderTitle={selectedOrder.title}
-                    amountUSD={selectedOrder.lockedPriceUSD || 0}
-                    onPaymentVerified={handleStripePaymentVerified}
-                  />
-                ) : (
-                  <form
-                    onSubmit={handleSubmitPaymentWithMandatorySS}
-                    className="rounded-3xl bg-white border border-emerald-500/30 p-6 flex flex-col justify-between gap-5 shadow-xs"
-                  >
-                    <div className="space-y-3">
-                      <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-extrabold">
-                        <span>Mandatory Requirement: Payment Screenshot (SS)</span>
-                      </div>
-                      <h3 className="font-display text-lg font-extrabold text-slate-900">
-                        Attach Deposit Screenshot Before Submitting
-                      </h3>
-                      <p className="text-xs text-slate-600 leading-relaxed">
-                        Payment cannot be submitted without attaching your bank transfer screenshot (SS). Please upload your screenshot below first.
-                      </p>
-
-                      <input
-                        ref={ssFileInputRef}
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        onChange={handleFileSelectForDeposit}
-                        className="hidden"
-                      />
-
-                      {/* Upload or Quick-Attach Box */}
-                      <div className="space-y-2.5 pt-1">
+                      <div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h3 className="text-sm font-bold text-slate-900">Payment screenshot</h3>
+                          <span className="text-xs font-medium text-slate-500">Required</span>
+                        </div>
+                        <p className="mt-1 text-xs leading-5 text-slate-600">Transfer the invoice amount, then attach your bank receipt.</p>
+                        <input
+                          ref={ssFileInputRef}
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          onChange={handleFileSelectForDeposit}
+                          className="hidden"
+                        />
                         <button
                           type="button"
                           disabled={readingScreenshot || submittingDeposit}
                           onClick={() => ssFileInputRef.current?.click()}
-                          className="w-full p-4 rounded-2xl border-2 border-dashed border-emerald-400 hover:border-emerald-600 bg-emerald-50/50 hover:bg-emerald-50 flex items-center justify-between gap-3 transition-all cursor-pointer"
+                          className={`mt-3 flex w-full cursor-pointer items-center gap-3 rounded-2xl border p-3 text-left transition-colors hover:bg-emerald-50 disabled:cursor-wait sm:p-4 ${
+                            stagedScreenshot ? 'border-emerald-300 bg-emerald-50/60' : 'border-dashed border-emerald-500/65 bg-emerald-50/30'
+                          }`}
                         >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <Upload className="w-5 h-5 text-emerald-600 shrink-0" />
-                            <div className="text-left min-w-0">
-                              <div className="text-xs font-extrabold text-slate-900 truncate">
-                                {stagedScreenshot
-                                  ? stagedScreenshot.name
-                                  : 'Click to Upload Payment Screenshot (SS) *'}
-                              </div>
-                              <div className="text-[11px] text-slate-500">
-                                {stagedScreenshot
-                                  ? 'Screenshot attached & ready to submit ✓'
-                                  : 'JPG, PNG or WebP screenshot required'}
-                              </div>
-                            </div>
-                          </div>
-                          <span className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold shrink-0">
-                            {stagedScreenshot ? 'Attached ✓' : 'Browse SS'}
+                          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-100/80 text-emerald-700">
+                            {readingScreenshot ? <RefreshCw className="size-5 animate-spin" /> : stagedScreenshot ? <FileCheck className="size-5" /> : <Upload className="size-5" />}
                           </span>
+                          <span className="min-w-0 flex-1" aria-live="polite">
+                            <span className="block truncate text-sm font-semibold text-slate-900" title={stagedScreenshot?.name}>
+                              {readingScreenshot ? 'Reading screenshot…' : stagedScreenshot?.name || 'Upload screenshot'}
+                            </span>
+                            <span className="mt-0.5 block text-xs text-slate-600">
+                              {stagedScreenshot ? 'Attached for review' : 'JPG, PNG or WebP'}
+                            </span>
+                          </span>
+                          {stagedScreenshot && <span className="text-xs font-semibold text-emerald-800">Replace</span>}
                         </button>
-
                       </div>
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={submittingDeposit || readingScreenshot}
-                      className="w-full py-4 px-5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-display text-sm font-extrabold shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-5 h-5" />
-                      <span>{submittingDeposit ? 'Submitting screenshot…' : 'Submit Payment Deposit & Screenshot (SS) →'}</span>
-                    </button>
-                  </form>
-                )}
+                      {paymentError && (
+                        <div role="alert" className="flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+                          <AlertCircle className="size-4 shrink-0" /> {paymentError}
+                        </div>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={submittingDeposit || readingScreenshot}
+                        className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-4 py-3.5 font-display text-sm font-bold text-white shadow-[0_5px_12px_-5px_rgba(4,120,87,0.4)] transition-colors hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-70"
+                      >
+                        {submittingDeposit ? 'Submitting screenshot…' : 'Submit for verification'}
+                        <ArrowRight className="size-4" />
+                      </button>
+                    </form>
+                  )}
+                </div>
               </div>
             </div>
           </motion.div>
@@ -3050,11 +2915,11 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
         {/* =============================================================== */}
         {subPage === 'tracking' && selectedOrder && selectedStatus === 'Payment Rejected by Admin' && (
           <section className="glass-panel rounded-2xl p-5 space-y-3">
-            <p role="status">Admin rejected the deposit proof. Upload a new screenshot for review.</p>
-            <button type="button" className="rounded-xl bg-emerald-700 px-4 py-2 font-semibold text-white"
+            <p role="status">{paidCardReview ? 'Your card payment was received. Contact PakWay Admin at 0306 6003307 to review the receipt.' : 'Admin rejected the deposit proof. Upload a new screenshot for review.'}</p>
+            {!paidCardReview && <button type="button" className="rounded-xl bg-emerald-700 px-4 py-2 font-semibold text-white"
               onClick={() => navigateToSubPage('payment-deposit', selectedOrder.id)}>
               Re-upload deposit screenshot
-            </button>
+            </button>}
           </section>
         )}
         {subPage === 'tracking' && selectedOrder && depositDue && selectedStatus !== 'Payment Rejected by Admin' && (
@@ -3093,12 +2958,13 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                 ((isOrderCompleted || inTransit) && Boolean(selectedOrder.pakwaySubmittedAt));
               const canContactCargo = atPakway || inTransit || isOrderCompleted;
               const purchased = canContactCargo || selectedOrder.status === 'Purchased - Awaiting PakWay House Handover';
+              const vendorDetailsSent = selectedOrder.status === 'Vendor Receipt Uploaded' || selectedOrder.status === 'Vendor Details Sent to Admin';
               const funded = purchased || selectedOrder.status === 'Product Funds Confirmed';
               const products = selectedOrder.items?.length
                 ? selectedOrder.items.map(item => item.title + ' × ' + item.quantity).join(', ')
                 : selectedOrder.title + ' × ' + selectedOrder.quantity;
               const whatsappMessage = encodeURIComponent(
-                `Assalam-o-Alaikum NexGen! My PakWay order is #${selectedOrder.id}. Products: ${products}. Product price: $${(selectedOrder.productAmountUSD ?? selectedOrder.riderQuotedProductPriceUSD ?? 0).toFixed(2)} USD. Please confirm the parcel details, shipping price and delivery options.`
+                `Assalam-o-Alaikum NexGen! I need a clear shipping quotation for my PakWay parcel. Customer: ${orderCustomerName(selectedOrder)}. Products: ${products}. Product value: $${(selectedOrder.productAmountUSD ?? selectedOrder.riderQuotedProductPriceUSD ?? 0).toFixed(2)} USD. Destination country: ${selectedOrder.buyerCountry || 'Pakistan'}. Please share the total courier price and currency, the estimated parcel weight and dimensions used, delivery time estimate, any handling/customs/other charges, and available delivery options. Please confirm the full estimated total before I proceed; this is a quote request only.`
               );
 
               const activeRiderDisplay =
@@ -3142,14 +3008,16 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                 {
                   step: '03',
                   title: 'Product funds',
-                  subtitle: funded ? 'Admin confirmed the direct transfer to the vendor.' : selectedOrder.status === 'Vendor Details Sent to Admin' ? 'Admin is arranging the direct payment to the vendor.' : 'The rider will send vendor details and proof to Admin.',
-                  state: funded ? 'done' : isPaymentVerified ? 'active' : 'pending',
+                  subtitle: vendorDetailsSent
+                    ? 'The Rider submitted the vendor price receipt. It is shown below and needs no Admin approval; product collection will update here.'
+                    : funded ? 'The vendor has been paid and the Rider is arranging the purchase.' : 'The Rider will share the vendor price receipt here after contacting Admin.',
+                  state: funded || vendorDetailsSent ? 'done' : isPaymentVerified ? 'active' : 'pending',
                 },
                 {
                   step: '04',
                   title: purchased ? 'Product purchased' : 'Market purchase',
-                  subtitle: purchased ? `${activeRiderDisplay} bought your product.` : `The rider will purchase your product in ${selectedOrder.targetMarket}.`,
-                  state: purchased ? 'done' : funded ? 'active' : 'pending',
+                  subtitle: purchased ? `${activeRiderDisplay} collected your product.` : vendorDetailsSent ? 'The rider will confirm product collection here.' : `The rider will purchase your product in ${selectedOrder.targetMarket}.`,
+                  state: purchased ? 'done' : funded || vendorDetailsSent ? 'active' : 'pending',
                 },
                 {
                   step: '05',
@@ -3166,8 +3034,8 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                     <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950 text-white p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
                       <div className="space-y-2.5">
                         <div className="flex flex-wrap items-center gap-2.5">
-                          <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 font-mono text-xs font-bold text-emerald-300">
-                            #{selectedOrder.id}
+                          <span title={orderCustomerName(selectedOrder)} className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 font-mono text-xs font-bold text-emerald-300 max-w-full truncate">
+                            {orderCustomerName(selectedOrder)}
                           </span>
                           {isVerificationPending ? (
                             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/30 text-xs font-semibold text-amber-300">
@@ -3201,7 +3069,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                           ${(selectedOrder.lockedPriceUSD || 0).toFixed(2)} USD
                         </div>
                         <div className="text-[11px] text-emerald-300 mt-0.5">
-                          {isStripePaid ? 'Stripe Card Escrow' : 'Allied Bank Escrow'}
+                          {isStripePaid ? 'Stripe Card Escrow' : 'Bank Transfer Escrow'}
                         </div>
                       </div>
                     </div>
@@ -3218,7 +3086,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                           </div>
                           <div className="text-xs sm:text-sm font-mono font-bold text-slate-900 truncate">
                             {selectedOrder.paymentScreenshot?.name ||
-                              `AlliedBank_Deposit_SS_${selectedOrder.id}.png`}
+                              'Bank_Deposit.png'}
                           </div>
                         </div>
                       </div>
@@ -3229,10 +3097,10 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                             type="button"
                             onClick={() =>
                               setPreviewImageModal({
-                                title: `Payment Proof — Order #${selectedOrder.id}`,
+                                title: `Payment Proof — ${orderCustomerName(selectedOrder)}`,
                                 fileName:
                                   selectedOrder.paymentScreenshot?.name ||
-                                  `Payment_Proof_${selectedOrder.id}.png`,
+                                  'Payment_Proof.png',
                                 dataUrl: selectedOrder.paymentScreenshot?.dataUrl,
                               })
                             }
@@ -3358,6 +3226,30 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                               <p className="text-xs sm:text-sm text-slate-600 mt-1.5 leading-relaxed">
                                 {m.subtitle}
                               </p>
+                              {m.step === '03' && selectedOrder.vendorReceipt?.dataUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewImageModal({
+                                    title: 'Vendor Price Receipt',
+                                    fileName: selectedOrder.vendorReceipt?.name || 'Vendor_Receipt',
+                                    dataUrl: selectedOrder.vendorReceipt?.dataUrl,
+                                  })}
+                                  className="mt-3 block max-w-full text-left"
+                                  aria-label={'View vendor price receipt ' + selectedOrder.vendorReceipt.name}
+                                >
+                                  {selectedOrder.vendorReceipt.dataUrl.startsWith('data:image/') ? (
+                                    <img
+                                      src={selectedOrder.vendorReceipt.dataUrl}
+                                      alt="Rider’s vendor price receipt"
+                                      className="max-h-44 max-w-full rounded-xl border border-emerald-200 bg-white object-contain"
+                                    />
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs font-semibold text-emerald-800">
+                                      <ImageIcon className="h-4 w-4" /> View vendor receipt · {selectedOrder.vendorReceipt.name}
+                                    </span>
+                                  )}
+                                </button>
+                              )}
                             </div>
                           </div>
                         );
@@ -3366,38 +3258,69 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
 
                     {/* NEXGEN WORLDWIDE LOGISTIC SERVICES WHATSAPP BUTTON */}
                     {canContactCargo && (
-                      <div className="rounded-2xl bg-gradient-to-br from-[#075E54] to-[#064e46] text-white p-6 space-y-4 shadow-md">
-                        <div className="space-y-1.5">
-                          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 text-[11px] font-semibold text-emerald-200">
-                            <PhoneCall className="w-3.5 h-3.5" />
-                            <span>{atPakway ? 'Submitted to PakWay House' : 'Cargo handover complete'}</span>
+                      <div className="relative overflow-hidden rounded-[28px] border border-emerald-300/30 bg-gradient-to-br from-[#064e46] via-[#075E54] to-[#043c37] p-5 text-white shadow-xl sm:p-7">
+                        <div aria-hidden="true" className="pointer-events-none absolute -right-16 -top-20 h-56 w-56 rounded-full bg-emerald-300/10 blur-3xl" />
+                        <div aria-hidden="true" className="pointer-events-none absolute -bottom-24 left-1/3 h-48 w-48 rounded-full bg-teal-200/10 blur-3xl" />
+                        <div className="relative space-y-5">
+                          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                            <div className="space-y-2">
+                              <div className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-[11px] font-semibold text-emerald-100">
+                                <Package className="h-3.5 w-3.5" />
+                                <span>{atPakway ? 'Parcel submitted to PakWay House' : 'Parcel ready for courier quotation'}</span>
+                              </div>
+                              <h3 className="font-display text-xl font-bold tracking-tight text-white sm:text-2xl">
+                                Get a clear NexGen shipping estimate
+                              </h3>
+                              <p className="max-w-2xl text-sm leading-relaxed text-emerald-50/85">
+                                Request the full courier price and parcel estimate before you decide how to proceed.
+                              </p>
+                            </div>
+                            <div className="inline-flex w-fit shrink-0 items-center gap-2 rounded-2xl border border-white/15 bg-white/10 px-3.5 py-2.5 text-xs font-semibold text-white/90">
+                              <MessageSquare className="h-4 w-4 text-emerald-200" />
+                              <span>NexGen WhatsApp</span>
+                            </div>
                           </div>
-                          <h3 className="font-display text-base sm:text-lg font-bold text-white">
-                            Contact NexGen on WhatsApp
-                          </h3>
-                          <p className="text-xs text-emerald-100/90 leading-relaxed max-w-2xl">
-                            Ask NexGen directly about your parcel, shipping price and delivery options.
+
+                          <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+                            {[
+                              { icon: DollarSign, title: 'Courier price', detail: 'Total charge and currency' },
+                              { icon: Package, title: 'Parcel estimate', detail: 'Weight and dimensions' },
+                              { icon: Clock, title: 'Delivery timing', detail: 'Estimated delivery window' },
+                              { icon: Truck, title: 'Extra charges', detail: 'Handling or customs fees' },
+                            ].map(({ icon: QuoteIcon, title, detail }) => (
+                              <div key={title} className="rounded-2xl border border-white/10 bg-slate-950/15 p-3.5">
+                                <div className="mb-2 flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-emerald-200">
+                                  <QuoteIcon className="h-4 w-4" />
+                                </div>
+                                <p className="text-xs font-bold text-white">{title}</p>
+                                <p className="mt-0.5 text-[11px] leading-relaxed text-emerald-50/75">{detail}</p>
+                              </div>
+                            ))}
+                          </div>
+
+                          <a
+                            href={`https://wa.me/923001114369?text=${whatsappMessage}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => {
+                              setWhatsappConnectedOrders((prev) => ({
+                                ...prev,
+                                [selectedOrder.id]: true,
+                              }));
+                              triggerToast(
+                                `Opening NexGen WhatsApp (+92 300 1114369) for ${orderCustomerName(selectedOrder)}.`
+                              );
+                            }}
+                            className="flex w-full items-center justify-center gap-2 rounded-2xl border border-emerald-200/40 bg-[#25D366] px-5 py-4 font-display text-sm font-bold text-slate-950 shadow-lg shadow-emerald-950/20 transition-all hover:-translate-y-0.5 hover:bg-[#20bd5a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#075E54]"
+                          >
+                            <MessageSquare className="h-4 w-4 fill-slate-950" />
+                            <span>Request a shipping quote · +92 300 1114369</span>
+                            <ArrowRight className="h-4 w-4" />
+                          </a>
+                          <p className="text-center text-[11px] leading-relaxed text-emerald-50/70">
+                            Your message opens in WhatsApp with order details and a request for a full estimate. Review it before sending.
                           </p>
                         </div>
-
-                        <a
-                          href={`https://wa.me/923001114369?text=${whatsappMessage}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => {
-                            setWhatsappConnectedOrders((prev) => ({
-                              ...prev,
-                              [selectedOrder.id]: true,
-                            }));
-                            triggerToast(
-                              `Opening NexGen WhatsApp (+92 300 1114369) for Order #${selectedOrder.id}!`
-                            );
-                          }}
-                          className="w-full py-3.5 px-5 rounded-xl bg-[#25D366] hover:bg-[#20bd5a] text-slate-950 font-display text-xs sm:text-sm font-bold shadow-lg flex items-center justify-center gap-2 cursor-pointer transition-colors"
-                        >
-                          <MessageSquare className="w-4 h-4 fill-slate-950" />
-                          <span>WhatsApp NexGen · +92 300 1114369</span>
-                        </a>
                       </div>
                     )}
 
@@ -3532,14 +3455,11 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                       idDocumentName: profileDraft.idDocumentName || undefined,
                       idDocumentUrl: profileDraft.idDocumentUrl || undefined,
                       profileCompleted: true,
-                      verificationStatus:
-                        user.verificationStatus === 'Verified Buyer'
-                          ? 'Verified Buyer'
-                          : 'Pending Admin Verification',
+                      verificationStatus: 'Verified Buyer',
                     };
                     await onUpdateProfile?.(updatedProfile);
                     triggerToast(
-                      'Your profile details have been saved and submitted for Admin approval!'
+                      'Your buyer profile details have been saved.'
                     );
                   } catch (err) {
                     setProfileSaveError(

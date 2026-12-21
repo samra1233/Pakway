@@ -71,19 +71,22 @@ test('buyer signup validation requires address and ID document', () => {
   assert.deepEqual(validResult.errors, {});
 });
 
-test('rider signup requires Pakistani phone, city, CNIC front/back and license', () => {
+test('rider signup requires Pakistani phone, home address, CNIC front/back and license', () => {
   const incompleteRider = validateRiderSignup({
     fullName: 'Hamza Khan',
     phone: '03001234567',
     password: 'password123',
     confirmPassword: 'password123',
-    city: 'Lahore',
+    homeAddress: '   ',
     vehicleType: 'motorcycle',
     cnicFront: null,
     cnicBack: null,
     licenseDoc: null,
   });
   assert.equal(incompleteRider.isValid, false);
+  assert.ok(incompleteRider.errors.homeAddress);
+  assert.ok(validateRiderKycOnboarding({ homeAddress: 'a'.repeat(301) }).homeAddress);
+  assert.equal(validateRiderKycOnboarding({ homeAddress: 'a'.repeat(300) }).homeAddress, undefined);
   assert.ok(incompleteRider.errors.cnicFront);
   assert.ok(incompleteRider.errors.cnicBack);
   assert.ok(incompleteRider.errors.licenseDoc);
@@ -94,7 +97,7 @@ test('rider signup requires Pakistani phone, city, CNIC front/back and license',
     phone: '+92 300 1234567',
     password: 'password123',
     confirmPassword: 'password123',
-    city: 'Lahore',
+    homeAddress: 'House 42, Demo Road, Gulberg',
     vehicleType: 'motorcycle',
     cnicFront: { name: 'cnic_f.jpg', size: 50000, type: 'image/jpeg', uploadedAt: '2026-01-01' },
     cnicBack: { name: 'cnic_b.jpg', size: 50000, type: 'image/jpeg', uploadedAt: '2026-01-01' },
@@ -108,7 +111,7 @@ test('rider signup requires Pakistani phone, city, CNIC front/back and license',
     phone: '+92 300 1234567',
     password: 'password123',
     confirmPassword: 'password123',
-    city: 'Lahore',
+    homeAddress: 'House 42, Demo Road, Gulberg',
     vehicleType: 'motorcycle',
     cnicFront: { name: 'cnic_f.jpg', size: 50000, type: 'image/jpeg', uploadedAt: '2026-01-01' },
     cnicBack: { name: 'cnic_b.jpg', size: 50000, type: 'image/jpeg', uploadedAt: '2026-01-01' },
@@ -135,12 +138,13 @@ test('file size formatting formats B, KB, MB', () => {
 test('rider KYC gate blocks riders without uploaded KYC documents or Admin approval', () => {
   const kycCheckMissing = validateRiderKycOnboarding({
     phone: '',
-    city: 'Lahore Hub',
+    homeAddress: '',
     cnicFront: null,
     cnicBack: null,
     licenseDoc: null,
   });
   assert.ok(kycCheckMissing.phone);
+  assert.ok(kycCheckMissing.homeAddress);
   assert.ok(kycCheckMissing.cnicFront);
   assert.ok(kycCheckMissing.cnicBack);
   assert.ok(kycCheckMissing.licenseDoc);

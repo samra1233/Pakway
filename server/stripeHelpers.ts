@@ -5,6 +5,7 @@ export interface FirestoreOrderSnapshot {
   status: string;
   lockedPriceUSD: number;
   title: string;
+  stripePaymentStatus?: string;
 }
 
 const DEPOSIT_DUE_STATUSES = new Set([
@@ -50,6 +51,7 @@ export function parseFirestoreOrderDocument(
     status: String(readFirestoreTypedValue(fields.status) || ''),
     lockedPriceUSD: Number(readFirestoreTypedValue(fields.lockedPriceUSD) || 0),
     title: String(readFirestoreTypedValue(fields.title) || `Order #${orderId}`),
+    ...(fields.stripePaymentStatus ? { stripePaymentStatus: String(readFirestoreTypedValue(fields.stripePaymentStatus)) } : {}),
   };
 }
 
@@ -59,6 +61,9 @@ export function computeExpectedStripeCents(order: FirestoreOrderSnapshot, caller
   }
   if (!order.assignedRiderUid) {
     throw new Error('No verified Rider is currently assigned to this order.');
+  }
+  if (order.stripePaymentStatus === 'succeeded') {
+    throw new Error('Your card payment was received. Admin must review the existing receipt.');
   }
   if (!DEPOSIT_DUE_STATUSES.has(order.status)) {
     throw new Error(`Order is not awaiting payment (current status: ${order.status}).`);
@@ -95,8 +100,8 @@ export function validateStripePaymentIntentConfirmation(params: {
   if ((paymentIntent.currency || '').toLowerCase() !== 'usd') {
     throw new Error('Unexpected Stripe currency; expected USD.');
   }
-  const paidCents = paymentIntent.amount_received ?? paymentIntent.amount ?? 0;
-  if (paidCents < expectedCents) {
-    throw new Error('Paid Stripe amount is less than the locked order total.');
+  const paidCents = paymentIntent.amount_received;
+  if (!Number.isSafeInteger(expectedCents) || expectedCents <= 0 || paidCents !== expectedCents) {
+    throw new Error('Paid Stripe amount does not match the locked order total.');
   }
 }

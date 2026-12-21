@@ -122,6 +122,6 @@ test('validateStripePaymentIntentConfirmation rejects mismatched order, buyer, c
         buyerUid: 'buyer-1',
         expectedCents: 6825,
       }),
-    /less than the locked order total/
+    /does not match the locked order total/
   );
 });

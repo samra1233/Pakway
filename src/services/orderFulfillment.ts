@@ -3,18 +3,24 @@ import type { User } from 'firebase/auth';
 import { auth, db } from '../firebase.ts';
 import type { SourcingOrder, UploadedDoc } from '../types/index.ts';
 
-export async function updateRiderPurchase(order: SourcingOrder, user: User, next: 'Vendor Details Sent to Admin' | 'Purchased - Awaiting PakWay House Handover' | 'Submitted to PakWay House', receipt?: UploadedDoc) {
+export async function updateRiderPurchase(order: SourcingOrder, user: User, next: 'Vendor Receipt Uploaded' | 'Purchased - Awaiting PakWay House Handover' | 'Submitted to PakWay House', receipt?: UploadedDoc) {
   const ref = doc(db, 'orders', order.id);
   await runTransaction(db, async tx => {
     const current = (await tx.get(ref)).data() as SourcingOrder | undefined;
     if (!current || current.assignedRiderUid !== user.uid) throw new Error('Open your assigned order to continue.');
     if (current.status === next) return;
-    const expected = next === 'Vendor Details Sent to Admin'
+    const expected = next === 'Vendor Receipt Uploaded'
       ? ['Payment Verified - Proceed with Purchase & Dispatch', 'Payment Verified - Ready to Purchase & Ship']
-      : next === 'Submitted to PakWay House' ? ['Purchased - Awaiting PakWay House Handover'] : ['Product Funds Confirmed'];
+      : next === 'Purchased - Awaiting PakWay House Handover'
+        ? ['Vendor Receipt Uploaded', 'Vendor Details Sent to Admin', 'Product Funds Confirmed']
+        : next === 'Submitted to PakWay House' ? ['Purchased - Awaiting PakWay House Handover'] : [];
     if (current.status !== order.status || !expected.includes(current.status)) throw new Error('The order changed. Check its current step and try again.');
+    if (next === 'Vendor Receipt Uploaded' && !receipt?.dataUrl) {
+      throw new Error('Attach the vendor price receipt before submitting this step.');
+    }
     tx.update(ref, { status: next, serverUpdatedAt: serverTimestamp(),
-      ...(next === 'Purchased - Awaiting PakWay House Handover' && receipt ? { purchaseReceipt: receipt } : {}),
+      ...(next === 'Vendor Receipt Uploaded' && receipt ? { vendorReceipt: receipt } : {}),
+      ...(next === 'Purchased - Awaiting PakWay House Handover' ? { purchasedAt: serverTimestamp() } : {}),
       ...(next === 'Submitted to PakWay House' ? { pakwaySubmittedAt: serverTimestamp() } : {}),
     });
   });

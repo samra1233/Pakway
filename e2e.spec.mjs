@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-test.use({ baseURL: 'http://localhost:3000', channel: 'chrome' });
+test.use({ baseURL: process.env.PAKWAY_E2E_BASE_URL || 'http://localhost:3000', channel: 'chrome' });
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: /Shop Anything/ })).toBeVisible();
@@ -14,8 +14,29 @@ const paths = [
   ['Create Overseas Buyer Account', 'Buyer Account'],
   ['Join as Local Shopper / Rider', 'Rider Application'],
   ['Rider Portal Login', 'Rider Sign In'],
-  ['Admin Clearance Portal', 'Admin Portal Sign In'],
 ];
+
+test('Admin access stays hidden and Buyer/Rider sign-in uses Google only', async ({page}) => {
+  const publicAdminEntry = page.getByRole('button', {name:/^(Admin Portal|Admin Portal Login|Admin Clearance Portal)$/});
+  await expect(publicAdminEntry).toHaveCount(0);
+  await page.getByRole('button', {name:'Rider Portal Login'}).click();
+  await expect(publicAdminEntry).toHaveCount(0);
+  await expect(page.getByPlaceholder('Enter your password')).toHaveCount(0);
+  await expect(page.getByRole('button', {name:'Forgot password?'})).toHaveCount(0);
+  await page.getByRole('button', {name:'Back to Home', exact:true}).click();
+  const logo = page.locator('footer button').first();
+  for (let i = 0; i < 7; i++) await logo.click({delay:50});
+  await expect(page.getByRole('heading', {name:'Admin Portal Sign In'})).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('role')).toBeNull();
+  await expect(publicAdminEntry).toHaveCount(0);
+  await expect(page.getByPlaceholder('Enter master password')).toHaveCount(0);
+});
+
+test('Admin order approval API rejects unauthenticated requests', async ({request}) => {
+  const response = await request.post('/api/admin/orders/unauthenticated-approval-check/approve');
+  expect(response.status()).toBe(401);
+  expect(await response.json()).toMatchObject({error:'Sign in with the authorized PakWay Admin account.'});
+});
 
 for (const [entry, heading] of paths) {
   test(entry, async ({ page }) => {
@@ -30,6 +51,16 @@ for (const [entry, heading] of paths) {
     }
   });
 }
+
+test('a rider login link survives refresh and browser history navigation', async ({ page }) => {
+  await page.getByRole('button', { name: 'Rider Portal Login' }).click();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Rider Sign In' })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: /Shop Anything/ })).toBeVisible();
+  await page.goForward();
+  await expect(page.getByRole('heading', { name: 'Rider Sign In' })).toBeVisible();
+});
 
 test('mobile menu and FAQ', async ({ page }) => {
   await page.setViewportSize({width:390,height:844});
@@ -48,19 +79,15 @@ test('mobile menu and FAQ', async ({ page }) => {
   }
 });
 
-test('sign-in validation and role switching', async ({ page }) => {
+test('Google-only sign-in supports Buyer and Rider roles', async ({ page }) => {
   await page.getByRole('button', {name:'Rider Portal Login'}).click();
-  await page.getByRole('button', {name:'Sign In as Rider',exact:true}).click();
-  await expect(page.getByText(/Please enter your registered/)).toBeVisible();
-  const password = page.getByPlaceholder('Enter your password');
-  await password.fill('Example-only');
-  await password.locator('..').getByRole('button').click();
-  await expect(password).toHaveAttribute('type','text');
+  await expect(page.getByRole('button', {name:'Continue with Google as Rider'})).toBeVisible();
+  await expect(page.getByPlaceholder('Enter your password')).toHaveCount(0);
   await page.getByRole('button',{name:'Overseas Buyer'}).click();
-  await expect(password).toHaveAttribute('type','password');
+  await expect(page.getByRole('button', {name:'Continue with Google as Buyer'})).toBeVisible();
   await page.getByRole('button',{name:'Sign Up',exact:true}).click();
   await expect(page.getByRole('button',{name:'Continue with Google as Buyer'})).toBeVisible();
-  await expect(password).toBeHidden();
+  await expect(page.getByPlaceholder('you@example.com')).toHaveCount(0);
 });
 
 test('footer section links and desktop navigation', async ({page}) => {
@@ -82,10 +109,129 @@ test('Google authentication opens from rider signup', async ({page}) => {
   await expect(page.getByRole('button',{name:'Continue with Google as Rider'})).toBeEnabled({timeout:15000});
 });
 
-test('forgot password requires an email before sending', async ({page}) => {
+test('Buyer and Rider login do not expose manual email or password recovery', async ({page}) => {
   await page.getByRole('button',{name:'Rider Portal Login'}).click();
-  await page.getByRole('button',{name:'Forgot password?'}).click();
-  await expect(page.getByText(/Enter your registered email address above/)).toBeVisible();
+  await expect(page.getByRole('button',{name:/Continue with Google as Rider/})).toBeVisible();
+  await expect(page.getByRole('button',{name:/Forgot password/})).toHaveCount(0);
+  await expect(page.getByPlaceholder('you@example.com')).toHaveCount(0);
+});
+
+test('Admin can block and unblock a Buyer from the account list and details', async ({page}) => {
+  await page.route('**/buyer-block-fixture', async (route) => {
+    const entry = await route.fetch({url: new URL('/', route.request().url()).href});
+    const body = (await entry.text()).replace(/<script type="module" src="\/src\/main\.tsx[^"]*"><\/script>/, `<script type="module">
+      import '/src/index.css';
+      import React from '/node_modules/.vite/deps/react.js';
+      import ReactDOM from '/node_modules/.vite/deps/react-dom_client.js';
+      import { AdminDashboard } from '/src/components/AdminDashboard.tsx';
+      function Harness() {
+        const [blocked, setBlocked] = React.useState(false);
+        const [userExists, setUserExists] = React.useState(true);
+        const user = {uid:'buyer-block-test', role:'buyer', fullName:'Block Test Buyer', email:'buyer@example.test',
+          phone:'03001234567', country:'United Kingdom', city:'Leeds', streetAddress:'1 Test Street',
+          verificationStatus:'Verified Buyer', profileCompleted:true};
+        return React.createElement(AdminDashboard, {
+          orders:[{id:'HISTORY-TEST',buyerUid:user.uid,buyerName:user.fullName,title:'Read Only History Order',
+            status:'Pending Admin Review',marketplaceOpen:false,destinationAddress:'Private',quantity:1,createdAt:'Today'}],
+          onOrdersChange:async()=>true,
+          riderFeeConfig:{regularPerOrderFeeUSD:15, extraFullDayFeeUSD:35}, onRiderFeeConfigChange:async()=>true,
+          shopArticles:[], onShopArticlesChange:async()=>true,
+          registeredUsers:userExists?[{...user,isBlocked:blocked}]:[],
+          onAdminSetBuyerBlocked:async(_uid,_name,nextBlocked)=>setBlocked(nextBlocked),
+          onAdminDeleteUser:async()=>{setUserExists(false);return true;},
+          onReviewPayment:async()=>{}, onLogout:()=>{}, onSwitchPortal:()=>{},
+        });
+      }
+      ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(Harness));
+    </script>`);
+    await route.fulfill({status:200, contentType:'text/html', body});
+  });
+  await page.goto('/buyer-block-fixture');
+  await page.getByRole('button',{name:/Users & Approvals/}).click();
+  const account = page.getByTestId('account-buyer-block-test');
+  await account.getByRole('button',{name:'Block Buyer'}).click();
+  await expect(account.getByText('Blocked Buyer')).toBeVisible();
+  await expect(account.getByRole('button',{name:'Unblock Buyer'})).toBeVisible();
+  await account.getByRole('button',{name:'Details'}).click();
+  const details = page.locator('.fixed.inset-0').last();
+  await expect(details.getByText('Blocked · buyer access disabled')).toBeVisible();
+  await details.getByRole('button',{name:'Unblock Buyer'}).click();
+  await expect(account.getByRole('button',{name:'Block Buyer'})).toBeVisible();
+  await details.getByRole('button',{name:'Close Window'}).click();
+
+  page.once('dialog', dialog => dialog.accept());
+  await account.getByRole('button',{name:'Delete User'}).click();
+  await expect(page.getByTestId('account-buyer-block-test')).toHaveCount(0);
+
+  await page.getByRole('button',{name:/Master Order History/}).click();
+  const historyOrder = page.getByTestId('order-HISTORY-TEST');
+  await expect(historyOrder.getByRole('button',{name:'Details'})).toBeVisible();
+  await expect(historyOrder.getByRole('button',{name:/Verify|Reject|Delete/})).toHaveCount(0);
+  await historyOrder.getByRole('button',{name:'Details'}).click();
+  const historyDetails = page.locator('.fixed.inset-0').last();
+  await expect(historyDetails.getByRole('button',{name:'Reject Request'})).toHaveCount(0);
+  await expect(historyDetails.getByRole('button',{name:/Verify & Approve|Verify Payment/})).toHaveCount(0);
+});
+
+test('Admin and Rider see the Buyer request details and estimated product price', async ({page}) => {
+  const order = {
+    id:'EXACT-SOURCE-TEST',buyerUid:'buyer-exact-test',title:'Blue lawn suit (Fabric)',
+    description:'Product #1: Blue lawn suit (Fabric) | Qty: 2 | Market: Lahore | Price Idea: $42.5 USD — Details: Navy blue, 3 piece cotton lawn set',targetMarket:'Lahore',quantity:2,
+    buyerName:'Exact Test Buyer',buyerCountry:'United Kingdom',destinationAddress:'Private',
+    status:'Pending Admin Review',marketplaceOpen:false,createdAt:'Today',
+    items:[{id:'item-exact-1',productType:'Fabric',title:'Blue lawn suit',
+      targetMarket:'Lahore',quantity:2,priceKnown:false}],
+  };
+  await page.route('**/admin-source-details-fixture', async route => {
+    const entry = await route.fetch({url:new URL('/',route.request().url()).href});
+    const body = (await entry.text()).replace(/<script type="module" src="\/src\/main\.tsx[^"]*"><\/script>/, `<script type="module">
+      import '/src/index.css';
+      import React from '/node_modules/.vite/deps/react.js';
+      import ReactDOM from '/node_modules/.vite/deps/react-dom_client.js';
+      import { AdminDashboard } from '/src/components/AdminDashboard.tsx';
+      const order = ${JSON.stringify(order)};
+      ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(AdminDashboard, {
+        orders:[order], onOrdersChange:async()=>true,
+        onApproveCustomerRequest:async orderId=>{window.__pakwayApprovedOrderId=orderId;},
+        riderFeeConfig:{regularPerOrderFeeUSD:15,extraFullDayFeeUSD:35},onRiderFeeConfigChange:async()=>true,
+        shopArticles:[],onShopArticlesChange:async()=>true,onReviewPayment:async()=>{},onLogout:()=>{},
+      }));
+    </script>`);
+    await route.fulfill({status:200,contentType:'text/html',body});
+  });
+  await page.goto('/admin-source-details-fixture');
+  const adminOrder = page.getByTestId('order-EXACT-SOURCE-TEST');
+  await expect(adminOrder.getByText(/Est\. \$42\.5/)).toBeVisible();
+  await adminOrder.getByRole('button',{name:'Details',exact:true}).click();
+  await expect(page.getByText(/Buyer's estimated product price: \$42\.50 USD/)).toBeVisible();
+  await expect(page.getByText('Navy blue, 3 piece cotton lawn set',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Verify & Approve'}).click();
+  await expect.poll(()=>page.evaluate(()=>window.__pakwayApprovedOrderId)).toBe(order.id);
+  await expect(page.getByText('Live for Verified Riders')).toBeVisible();
+
+  const riderOrder = {...order,status:'Approved - Live in Rider Marketplace',marketplaceOpen:true};
+  await page.route('**/rider-source-details-fixture', async route => {
+    const entry = await route.fetch({url:new URL('/',route.request().url()).href});
+    const body = (await entry.text()).replace(/<script type="module" src="\/src\/main\.tsx[^"]*"><\/script>/, `<script type="module">
+      import React from '/node_modules/.vite/deps/react.js';
+      import ReactDOM from '/node_modules/.vite/deps/react-dom_client.js';
+      import { RiderDashboard } from '/src/components/RiderDashboard.tsx';
+      const order = ${JSON.stringify(riderOrder)};
+      ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(RiderDashboard, {
+        rider:{uid:'rider-exact-test',fullName:'Test Rider',email:'rider@example.test',city:'Lahore Hub',
+          kycStatus:'KYC Verified',rating:5,completedDeliveries:0,totalEarningsPKR:0,phone:'03001234567',vehicleType:'motorcycle'},
+        orders:[order],onOrdersChange:async()=>{},
+        riderFeeConfig:{regularPerOrderFeeUSD:15,extraFullDayFeeUSD:35},onLogout:()=>{},
+      }));
+    </script>`);
+    await route.fulfill({status:200,contentType:'text/html',body});
+  });
+  await page.goto('/rider-source-details-fixture');
+  const riderCard = page.getByTestId('order-EXACT-SOURCE-TEST');
+  await expect(riderCard.getByText('Buyer estimate: $42.50')).toBeVisible();
+  await riderCard.getByRole('button',{name:'Order Detail'}).click();
+  await expect(page.getByText('Customer Price Idea: $42.50 USD')).toBeVisible();
+  await expect(page.getByText('Navy blue, 3 piece cotton lawn set',{exact:true})).toBeVisible();
 });
 
 test('rider price waits for confirmation and preserves the amount on rejection', async ({ page }) => {
@@ -223,7 +369,7 @@ test('buyer waits for deal and deposit saves, and retries a rejected upload', as
   await page.goto(fixturePath);
   await page.getByRole('button', { name: 'Live Chat', exact: true }).click();
   const confirm = page.getByRole('button', { name: /Confirm Deal & Proceed to Pay|Confirming deal/ });
-  const depositHeading = page.getByRole('heading', { name: /Send Payment & Attach Mandatory Screenshot/ });
+  const depositHeading = page.getByRole('heading', { name: 'Complete payment' });
   for (const status of [403, 200]) {
     const pendingConfirm = await captureRequest('confirm', confirm);
     expect(pendingConfirm.request().postDataJSON()).toEqual({
@@ -244,13 +390,13 @@ test('buyer waits for deal and deposit saves, and retries a rejected upload', as
   await expect(depositHeading).toBeVisible();
   await expect(page.getByRole('button', { name: 'Back to Rider Chat' })).toBeHidden();
 
-  const submit = page.getByRole('button', { name: /Submit Payment Deposit & Screenshot|Submitting screenshot/ });
+  const submit = page.getByRole('button', { name: /Submit for verification|Submitting screenshot/ });
   const tracking = page.getByRole('heading', { name: 'Payment Proof Submitted — Order Tracking' });
   await submit.click();
   await expect(page.getByText('Attach your bank deposit screenshot before submitting.')).toBeVisible();
   await expect(page.getByRole('button', { name: /Attach Verified Sample Payment Screenshot/ })).toBeHidden();
   const chooser = page.waitForEvent('filechooser');
-  await page.getByRole('button', { name: /Click to Upload Payment Screenshot/ }).click();
+  await page.getByRole('button', { name: /Upload screenshot/ }).click();
   const receiptName = 'test-deposit.png';
   const receiptBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQKAgAAAFkANEyLV7LAAAAAElFTkSuQmCC';
   await (await chooser).setFiles({

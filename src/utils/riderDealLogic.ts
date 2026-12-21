@@ -260,6 +260,7 @@ export function hasCustomerPaidForOrder(order: SourcingOrder): boolean {
       order.status === 'Payment SS Uploaded - Pending Admin Verification' ||
       order.status === 'Payment Verified - Proceed with Purchase & Dispatch' ||
       order.status === 'Payment Verified - Ready to Purchase & Ship' ||
+      order.status === 'Vendor Receipt Uploaded' ||
       order.status === 'Vendor Details Sent to Admin' ||
     order.status === 'Product Funds Confirmed' ||
     order.status === 'Purchased - Awaiting PakWay House Handover' ||
@@ -277,6 +278,7 @@ export function isOrderPaymentVerifiedByAdmin(order: SourcingOrder): boolean {
   return (
     order.status === 'Payment Verified - Proceed with Purchase & Dispatch' ||
     order.status === 'Payment Verified - Ready to Purchase & Ship' ||
+    order.status === 'Vendor Receipt Uploaded' ||
     order.status === 'Vendor Details Sent to Admin' ||
     order.status === 'Product Funds Confirmed' ||
     order.status === 'Purchased - Awaiting PakWay House Handover' ||

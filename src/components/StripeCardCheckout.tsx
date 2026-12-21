@@ -15,7 +15,6 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { auth } from '../firebase.ts';
-import { UploadedDoc } from '../types/index.ts';
 
 export interface StripeConfirmedMeta {
   paymentIntentId: string;
@@ -32,7 +31,6 @@ interface StripeCardCheckoutProps {
   orderTitle: string;
   amountUSD: number;
   onPaymentVerified: (
-    receiptPng: UploadedDoc,
     meta: StripeConfirmedMeta
   ) => Promise<void>;
 }
@@ -48,89 +46,12 @@ function getStripeLoader(publishableKey: string): Promise<Stripe | null> {
   return cachedStripePromise;
 }
 
-function buildStripeReceiptPng(params: {
-  orderId: string;
-  orderTitle: string;
-  meta: StripeConfirmedMeta;
-}): UploadedDoc {
-  const { orderId, orderTitle, meta } = params;
-  const canvas = document.createElement('canvas');
-  canvas.width = 760;
-  canvas.height = 440;
-  const ctx = canvas.getContext('2d');
-
-  if (!ctx) {
-    throw new Error('Browser canvas unavailable to generate Stripe receipt.');
-  }
-
-  // Crisp slate/emerald receipt background
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(0, 0, canvas.width, 118);
-
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 118, canvas.width, canvas.height - 118);
-
-  // Header branding
-  ctx.fillStyle = '#34d399';
-  ctx.font = 'bold 14px sans-serif';
-  ctx.fillText('PAKWAY ESCROW · STRIPE VERIFIED RECEIPT', 36, 44);
-
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 28px sans-serif';
-  ctx.fillText(`$${meta.amountReceivedUSD.toFixed(2)} USD Paid`, 36, 86);
-
-  ctx.fillStyle = '#10b981';
-  ctx.font = 'bold 15px sans-serif';
-  ctx.fillText('STATUS: SUCCEEDED', 540, 82);
-
-  // Body metadata rows
-  const rows: Array<[string, string]> = [
-    ['Order Reference', `#${orderId} · ${orderTitle.slice(0, 38)}`],
-    ['Payment Method', `${meta.cardBrand} •••• ${meta.cardLast4} (Stripe)`],
-    ['Stripe Intent ID', meta.paymentIntentId],
-    ['Escrow Timestamp', new Date(meta.paidAt).toLocaleString()],
-    ['Verification', 'Confirmed server-side via Stripe API'],
-  ];
-
-  let y = 170;
-  for (const [label, value] of rows) {
-    ctx.fillStyle = '#64748b';
-    ctx.font = '600 14px sans-serif';
-    ctx.fillText(label, 36, y);
-
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 14px monospace';
-    ctx.fillText(value, 240, y);
-
-    ctx.strokeStyle = '#e2e8f0';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(36, y + 16);
-    ctx.lineTo(724, y + 16);
-    ctx.stroke();
-
-    y += 50;
-  }
-
-  const dataUrl = canvas.toDataURL('image/png');
-  const approxBytes = Math.round((dataUrl.length * 3) / 4);
-
-  return {
-    name: `Stripe_Receipt_${orderId}_${meta.paymentIntentId.slice(-8)}.png`,
-    size: approxBytes,
-    type: 'image/png',
-    dataUrl,
-    uploadedAt: meta.paidAt,
-  };
-}
-
 interface InnerPaymentFormProps {
   orderId: string;
   orderTitle: string;
   amountUSD: number;
   paymentIntentId: string;
   onPaymentVerified: (
-    receiptPng: UploadedDoc,
     meta: StripeConfirmedMeta
   ) => Promise<void>;
 }
@@ -208,13 +129,7 @@ const InnerStripePaymentForm: React.FC<InnerPaymentFormProps> = ({
         );
       }
 
-      const receiptPng = buildStripeReceiptPng({
-        orderId,
-        orderTitle,
-        meta: verifyData,
-      });
-
-      await onPaymentVerified(receiptPng, verifyData);
+      await onPaymentVerified(verifyData);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -328,11 +243,13 @@ export const StripeCardCheckout: React.FC<StripeCardCheckoutProps> = ({
         });
 
         const intentData = (await intentRes.json()) as {
+          settled?: boolean;
           clientSecret?: string;
           paymentIntentId?: string;
           error?: string;
         };
 
+        if (intentRes.ok && intentData.settled) return;
         if (!intentRes.ok || !intentData.clientSecret || !intentData.paymentIntentId) {
           throw new Error(
             intentData.error || 'Could not initialize Stripe checkout session.'

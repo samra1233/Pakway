@@ -11,7 +11,7 @@ import firebaseConfig from '../firebase-applet-config.json';
 const useEmulators = import.meta.env?.DEV &&
   import.meta.env.VITE_PAKWAY_E2E_EMULATORS === 'true';
 export const app = initializeApp(useEmulators
-  ? { projectId: 'demo-pakway', apiKey: 'demo-pakway' }
+  ? { projectId: 'demo-pakway', apiKey: 'demo-pakway', authDomain: 'demo-pakway.firebaseapp.com' }
   : firebaseConfig);
 
 const databaseId = firebaseConfig.firestoreDatabaseId?.trim();

@@ -128,7 +128,7 @@ export const Hero: React.FC<HeroProps> = ({ onNavigateToAuth }) => {
                     100% Bank Escrow Safety
                   </h3>
                   <p className="text-sm text-slate-500 leading-relaxed">
-                    Your payment stays secured in Allied Bank corporate escrow until purchase &amp; dispatch.
+                    Your payment stays secured in PakWay escrow until purchase &amp; dispatch.
                   </p>
                 </div>
               </div>

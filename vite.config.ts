@@ -3,17 +3,28 @@ import react from '@vitejs/plugin-react';
 import express from 'express';
 import path from 'path';
 import {defineConfig, Plugin} from 'vite';
+import {createAdminRouter} from './server/adminApi.ts';
 import {createStripeRouter} from './server/stripeApi.ts';
 
 function pakwayStripeDevPlugin(): Plugin {
   const stripeApp = express();
   stripeApp.use(createStripeRouter());
+  const adminApp = express();
+  adminApp.use(express.json());
+  adminApp.use(createAdminRouter());
 
   return {
     name: 'pakway-stripe-dev-middleware',
     configureServer(server) {
       server.middlewares.use('/api/stripe', (req, res, next) => {
         stripeApp(
+          req as unknown as express.Request,
+          res as unknown as express.Response,
+          next
+        );
+      });
+      server.middlewares.use('/api/admin', (req, res, next) => {
+        adminApp(
           req as unknown as express.Request,
           res as unknown as express.Response,
           next

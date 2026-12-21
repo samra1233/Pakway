@@ -21,9 +21,11 @@ import {
   isBankDepositDue,
   isPaymentReviewPending,
   isRiderProductPriceLocked,
+  releaseRiderOnDealNotMade,
   resolveOrderAutomaticRiderTier,
 } from '../utils/riderDealLogic.ts';
 import {
+  auth,
   db,
   OperationType,
   handleFirestoreError,
@@ -34,8 +36,10 @@ import type {
   AdminShopArticleItem,
   CustomerProfile,
   RiderProfile,
+  RiderPayoutAccount,
   RiderServiceFeeConfig,
   SourcingOrder,
+  RiderWithdrawalRequest,
   UploadedDoc,
 } from '../types/index.ts';
 
@@ -59,6 +63,21 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
+}
+
+function parseRiderPayoutAccount(value: unknown): RiderPayoutAccount | undefined {
+  if (!isPlainObject(value)) return undefined;
+  if (value.method !== 'bank') return undefined;
+  const accountTitle = typeof value.accountTitle === 'string' ? value.accountTitle : '';
+  const accountNumber = typeof value.accountNumber === 'string' ? value.accountNumber : '';
+  const bankName = typeof value.bankName === 'string' ? value.bankName : '';
+  if (!accountTitle || !accountNumber || !bankName) return undefined;
+  return {
+    method: 'bank',
+    accountTitle,
+    accountNumber,
+    bankName,
+  };
 }
 
 export function stripUndefinedDeep<T>(input: T): T {
@@ -484,8 +503,12 @@ export async function saveUserProfileToFirestore(params: {
   cnicNumber?: string;
   homeAddress?: string;
   cnicFrontName?: string;
+  cnicFrontDataUrl?: string;
   cnicBackName?: string;
+  cnicBackDataUrl?: string;
   licenseName?: string;
+  licenseDataUrl?: string;
+  payoutAccount?: RiderPayoutAccount;
 }): Promise<void> {
   const { uid } = params;
   const publicPath = `users/${uid}`;
@@ -506,12 +529,9 @@ export async function saveUserProfileToFirestore(params: {
         typeof params.city === 'string'
           ? params.city.trim().slice(0, 100)
           : undefined,
-      verificationStatus: sanitizeRequiredString(
-        params.verificationStatus,
-        2,
-        60,
-        params.role === 'rider' ? 'Pending Verification' : 'Pending Admin Verification'
-      ),
+      verificationStatus: params.role === 'buyer'
+        ? 'Verified Buyer'
+        : sanitizeRequiredString(params.verificationStatus, 2, 60, 'Pending Verification'),
       profileCompleted:
         typeof params.profileCompleted === 'boolean' ? params.profileCompleted : undefined,
       sessionStatus: 'online' as const,
@@ -552,6 +572,7 @@ export async function saveUserProfileToFirestore(params: {
   }
 
   try {
+    if (params.idDocumentUrl && params.idDocumentUrl.length > 290000) throw new Error('Choose a smaller identity document.');
     const safeDocUrl =
       typeof params.idDocumentUrl === 'string' && params.idDocumentUrl.length <= 290000
         ? params.idDocumentUrl
@@ -577,8 +598,12 @@ export async function saveUserProfileToFirestore(params: {
       cnicNumber: trimOpt(params.cnicNumber, 40),
       homeAddress: trimOpt(params.homeAddress, 300),
       cnicFrontName: trimOpt(params.cnicFrontName, 200),
+      cnicFrontDataUrl: params.cnicFrontDataUrl,
       cnicBackName: trimOpt(params.cnicBackName, 200),
+      cnicBackDataUrl: params.cnicBackDataUrl,
       licenseName: trimOpt(params.licenseName, 200),
+      licenseDataUrl: params.licenseDataUrl,
+      payoutAccount: params.payoutAccount,
       serverUpdatedAt: serverTimestamp(),
     });
 
@@ -591,12 +616,27 @@ export async function saveUserProfileToFirestore(params: {
   }
 }
 
+export async function activateBuyerAccount(uid: string): Promise<void> {
+  const ref = doc(db, 'users', uid);
+  const snapshot = await getDoc(ref);
+  if (!snapshot.exists()) return;
+  const profile = snapshot.data();
+  if (profile.role !== 'buyer' || profile.isBlocked === true ||
+      profile.verificationStatus === 'Blocked by Admin' || profile.verificationStatus === 'Deleted by Admin' ||
+      profile.verificationStatus === 'Verified Buyer') return;
+  await updateDoc(ref, {
+    verificationStatus: 'Verified Buyer',
+    serverUpdatedAt: serverTimestamp(),
+  });
+}
+
 function mapUserDocsToProfile(
   uid: string,
   pubData: Record<string, unknown>,
   privData: Record<string, unknown>
 ): {
   role: 'buyer' | 'rider' | 'admin';
+  isDeleted: boolean;
   customer?: CustomerProfile;
   rider?: RiderProfile;
 } {
@@ -609,6 +649,7 @@ function mapUserDocsToProfile(
 
   if (role === 'rider') {
     const rawKyc = String(pubData.verificationStatus || '');
+    const isDeleted = rawKyc === 'Deleted by Admin';
     const kycStatus: RiderProfile['kycStatus'] =
       rawKyc === 'KYC Verified'
         ? 'KYC Verified'
@@ -617,6 +658,7 @@ function mapUserDocsToProfile(
         : 'Pending Verification';
     return {
       role: 'rider',
+      isDeleted,
       rider: {
         uid,
         email: privData.email ? String(privData.email) : undefined,
@@ -638,24 +680,36 @@ function mapUserDocsToProfile(
         homeAddress: privData.homeAddress ? String(privData.homeAddress) : undefined,
         kycStatus,
         cnicFrontUrl: privData.cnicFrontName ? String(privData.cnicFrontName) : undefined,
+        cnicFrontDataUrl: typeof privData.cnicFrontDataUrl === 'string' ? privData.cnicFrontDataUrl : undefined,
         cnicBackUrl: privData.cnicBackName ? String(privData.cnicBackName) : undefined,
+        cnicBackDataUrl: typeof privData.cnicBackDataUrl === 'string' ? privData.cnicBackDataUrl : undefined,
         licenseUrl: privData.licenseName ? String(privData.licenseName) : undefined,
+        licenseDataUrl: typeof privData.licenseDataUrl === 'string' ? privData.licenseDataUrl : undefined,
+        payoutAccount: parseRiderPayoutAccount(privData.payoutAccount),
         nadraVerifiedDate: kycStatus === 'KYC Verified' ? 'Admin Approved' : 'Pending Review',
-        profileCompleted: Boolean(pubData.profileCompleted),
+        profileCompleted: !isDeleted && Boolean(pubData.profileCompleted),
+        isDeleted,
       },
     };
   }
 
   const rawBuyerStatus = String(pubData.verificationStatus || '');
+  const isDeleted = rawBuyerStatus === 'Deleted by Admin';
+  const isBlocked = pubData.isBlocked === true || rawBuyerStatus === 'Blocked by Admin' || isDeleted;
   const verificationStatus: CustomerProfile['verificationStatus'] =
     rawBuyerStatus === 'Verified Buyer'
       ? 'Verified Buyer'
+      : rawBuyerStatus === 'Blocked by Admin'
+      ? 'Blocked by Admin'
+      : isDeleted
+      ? 'Deleted by Admin'
       : rawBuyerStatus === 'Rejected by Admin'
       ? 'Rejected by Admin'
       : 'Pending Admin Verification';
 
   return {
     role,
+    isDeleted,
     customer: {
       uid,
       fullName: String(pubData.fullName || ''),
@@ -670,7 +724,9 @@ function mapUserDocsToProfile(
       postalCode: String(privData.postalCode || ''),
       idDocumentName: privData.idDocumentName ? String(privData.idDocumentName) : undefined,
       idDocumentUrl: privData.idDocumentUrl ? String(privData.idDocumentUrl) : undefined,
-      profileCompleted: Boolean(pubData.profileCompleted),
+      profileCompleted: !isDeleted && Boolean(pubData.profileCompleted),
+      isBlocked,
+      isDeleted,
       verificationStatus,
     },
   };
@@ -678,6 +734,7 @@ function mapUserDocsToProfile(
 
 export async function loadUserProfileFromFirestore(uid: string): Promise<{
   role?: 'buyer' | 'rider' | 'admin';
+  isDeleted?: boolean;
   customer?: CustomerProfile;
   rider?: RiderProfile;
 } | null> {
@@ -712,14 +769,16 @@ export function subscribeToUserProfile(
   uid: string,
   onData: (profile: {
     role: 'buyer' | 'rider' | 'admin';
+    isDeleted: boolean;
     customer?: CustomerProfile;
     rider?: RiderProfile;
   } | null) => void
 ): Unsubscribe {
   let latestPub: Record<string, unknown> | null = null;
-  let latestPriv: Record<string, unknown> = {};
+  let latestPriv: Record<string, unknown> | undefined;
 
   const emit = () => {
+    if (!latestPriv) return;
     if (!latestPub) {
       onData(null);
       return;
@@ -764,9 +823,11 @@ export function subscribeToAllUsersForAdmin(
     return () => {};
   }
 
-  return onSnapshot(
+  let revision = 0;
+  const unsubscribe = onSnapshot(
     collection(db, 'users'),
     (snapshot) => {
+      const version = ++revision;
       void (async () => {
         const results: AdminManagedUserProfile[] = await Promise.all(
           snapshot.docs.map(async (d) => {
@@ -801,6 +862,8 @@ export function subscribeToAllUsersForAdmin(
               shippingAddress: priv.shippingAddress ? String(priv.shippingAddress) : undefined,
               verificationStatus: String(pub.verificationStatus || 'Pending Admin Verification'),
               profileCompleted: Boolean(pub.profileCompleted),
+              isBlocked: role === 'buyer' && (pub.isBlocked === true || pub.verificationStatus === 'Blocked by Admin' || pub.verificationStatus === 'Deleted by Admin'),
+              isDeleted: pub.verificationStatus === 'Deleted by Admin',
               sessionStatus:
                 pub.sessionStatus === 'online' || pub.sessionStatus === 'offline'
                   ? pub.sessionStatus
@@ -821,13 +884,17 @@ export function subscribeToAllUsersForAdmin(
               cnicNumber: priv.cnicNumber ? String(priv.cnicNumber) : undefined,
               homeAddress: priv.homeAddress ? String(priv.homeAddress) : undefined,
               cnicFrontName: priv.cnicFrontName ? String(priv.cnicFrontName) : undefined,
+              cnicFrontDataUrl: typeof priv.cnicFrontDataUrl === 'string' ? priv.cnicFrontDataUrl : undefined,
               cnicBackName: priv.cnicBackName ? String(priv.cnicBackName) : undefined,
+              cnicBackDataUrl: typeof priv.cnicBackDataUrl === 'string' ? priv.cnicBackDataUrl : undefined,
               licenseName: priv.licenseName ? String(priv.licenseName) : undefined,
+              licenseDataUrl: typeof priv.licenseDataUrl === 'string' ? priv.licenseDataUrl : undefined,
+              payoutAccount: parseRiderPayoutAccount(priv.payoutAccount),
             };
           })
         );
-        onData(results);
-      })();
+        if (version === revision) onData(results);
+      })().catch(onError);
     },
     (error) => {
       try {
@@ -837,6 +904,7 @@ export function subscribeToAllUsersForAdmin(
       }
     }
   );
+  return () => { revision++; unsubscribe(); };
 }
 
 export async function adminUpdateUserVerificationStatus(params: {
@@ -865,6 +933,197 @@ export async function adminUpdateUserVerificationStatus(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+export async function adminSetBuyerBlocked(params: {
+  targetUid: string;
+  targetName: string;
+  isBlocked: boolean;
+  adminUser: User;
+}): Promise<void> {
+  if (!isAdminUser(params.adminUser)) {
+    throw new Error('Sign in with an authorized PakWay Admin account to block or unblock a Buyer.');
+  }
+  const userRef = doc(db, 'users', params.targetUid);
+  try {
+    await runTransaction(db, async (transaction) => {
+      const target = await transaction.get(userRef);
+      if (!target.exists() || target.data().role !== 'buyer') {
+        throw new Error('Only a registered Buyer account can be blocked here.');
+      }
+      if (target.data().verificationStatus === 'Deleted by Admin') {
+        throw new Error('This Buyer account was deleted and cannot be reactivated.');
+      }
+      transaction.update(userRef, {
+        verificationStatus: params.isBlocked ? 'Blocked by Admin' : 'Verified Buyer',
+        isBlocked: deleteField(),
+        serverUpdatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    if (error instanceof Error && /Only a registered Buyer|deleted and cannot be reactivated/.test(error.message)) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `users/${params.targetUid}`);
+  }
+  await logActivityToFirestore({
+    user: params.adminUser,
+    role: 'admin',
+    action: params.isBlocked ? 'admin_buyer_blocked' : 'admin_buyer_unblocked',
+    summary: `${params.isBlocked ? 'Blocked' : 'Unblocked'} Buyer ${params.targetName}`,
+    targetId: params.targetUid,
+  });
+}
+
+export async function adminDeleteUserAccount(params: {
+  targetUid: string;
+  targetName: string;
+  adminUser: User;
+}): Promise<boolean> {
+  if (!isAdminUser(params.adminUser)) {
+    throw new Error('Sign in with an authorized PakWay Admin account to delete a user.');
+  }
+  let authIdentityDeleted = false;
+  try {
+    const token = await params.adminUser.getIdToken();
+    const response = await fetch(`/api/admin/users/${encodeURIComponent(params.targetUid)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const responseData = await response.json().catch(() => null) as { deleted?: boolean } | null;
+    if (!response.ok || responseData?.deleted !== true) {
+      throw new Error('Admin Auth server route unavailable.');
+    }
+    authIdentityDeleted = true;
+  } catch {
+    // Fallback removes personal profile data and leaves a tombstone so the same UID cannot re-enter.
+    const userRef = doc(db, 'users', params.targetUid);
+    let target;
+    try {
+      target = await getDoc(userRef);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, `users/${params.targetUid}`);
+    }
+    if (!target.exists()) {
+      throw new Error('This account profile is no longer available. Refresh the Admin user list; Firebase sign-in deletion was not confirmed.');
+    } else if (!['buyer', 'rider'].includes(String(target.data().role))) {
+      throw new Error('Buyer or Rider account was not found.');
+    } else {
+      const batch = writeBatch(db);
+      batch.update(userRef, {
+        fullName: 'Deleted User',
+        country: '',
+        city: '',
+        profileCompleted: false,
+        verificationStatus: 'Deleted by Admin',
+        isBlocked: deleteField(),
+        sessionStatus: 'offline',
+        serverUpdatedAt: serverTimestamp(),
+      });
+      batch.delete(doc(db, 'users', params.targetUid, 'private', 'info'));
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `users/${params.targetUid}`);
+      }
+    }
+  }
+  await logActivityToFirestore({
+    user: params.adminUser,
+    role: 'admin',
+    action: authIdentityDeleted ? 'admin_user_deleted' : 'admin_user_profile_removed',
+    summary: authIdentityDeleted
+      ? `Deleted ${params.targetName} and their PakWay account`
+      : `Removed private profile data for ${params.targetName}; access is blocked for this UID`,
+    targetId: params.targetUid,
+  });
+  return authIdentityDeleted;
+}
+
+class OrderApprovalError extends Error {}
+
+async function rejectUnclaimedCustomerRequest(orderId: string) {
+  const ref = doc(db, 'orders', orderId);
+  await runTransaction(db, async (tx) => {
+    const snapshot = await tx.get(ref);
+    if (!snapshot.exists()) throw new Error('This sourcing request was not found.');
+    const order = snapshot.data();
+    if (order.status === 'Rejected by Admin' && order.marketplaceOpen === false) return;
+    if (!['Pending Admin Review', 'Approved - Live in Rider Marketplace'].includes(order.status) ||
+        order.assignedRiderUid || order.assignedRiderId) {
+      throw new Error('This request has changed or already belongs to a Rider. Refresh the order before reviewing it.');
+    }
+    tx.update(ref, {
+      status: 'Rejected by Admin',
+      marketplaceOpen: false,
+      serverUpdatedAt: serverTimestamp(),
+    });
+  });
+}
+
+async function approvePrivateOrderWithFirestore(orderId: string) {
+  const orderRef = doc(db, 'orders', orderId);
+  try {
+    await runTransaction(db, async (transaction) => {
+      const orderSnapshot = await transaction.get(orderRef);
+      if (!orderSnapshot.exists()) throw new OrderApprovalError('This sourcing request was not found. Refresh the Admin request list.');
+      const order = orderSnapshot.data() as SourcingOrder;
+      const alreadyApproved = order.status === 'Approved - Live in Rider Marketplace' &&
+        order.marketplaceOpen === true && order.destinationAddress === PRIVATE_DESTINATION;
+      if (alreadyApproved) return;
+      if (!['Pending Admin Review', 'Rejected by Admin'].includes(order.status)) {
+        throw new OrderApprovalError(`This request cannot be approved from its current status (${order.status}).`);
+      }
+      if (order.assignedRiderUid || order.assignedRiderId) {
+        throw new OrderApprovalError('This request is already assigned to a Rider and cannot be reopened.');
+      }
+      if (order.destinationAddress !== PRIVATE_DESTINATION) {
+        throw new OrderApprovalError('This older request needs the Admin server privacy migration. Deploy the updated Admin server and retry.');
+      }
+      // New requests write their private delivery document atomically with the order.
+      // Do not read orderDeliveries here: the deployed rules may allow the Admin to
+      // update an order while denying this separate read, which would abort the commit.
+      transaction.update(orderRef, {
+        status: 'Approved - Live in Rider Marketplace',
+        marketplaceOpen: true,
+        serverUpdatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    if (error instanceof OrderApprovalError) throw error;
+    handleFirestoreError(error, OperationType.UPDATE, `orders/${orderId}`);
+  }
+}
+
+export async function approveCustomerSourcingRequest(orderId: string, adminUser: User): Promise<void> {
+  if (!isAdminUser(adminUser)) {
+    throw new Error('Sign in with the authorized PakWay Admin account to approve a request.');
+  }
+  const token = await adminUser.getIdToken(true);
+  let response: Response | undefined;
+  try {
+    response = await fetch(`/api/admin/orders/${encodeURIComponent(orderId)}/approve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    // Older hosts may not yet expose the Admin API; secure, already-private requests can still use Rules.
+  }
+  if (response?.ok) {
+    const responseData = await response.json().catch(() => null) as { approved?: boolean; error?: string } | null;
+    if (responseData?.approved === true) return;
+    if (responseData === null && response.headers.get('content-type')?.includes('text/html')) {
+      // A Vite SPA fallback can answer an unregistered API URL with the app shell (HTTP 200).
+      await approvePrivateOrderWithFirestore(orderId);
+      return;
+    }
+    throw new Error(responseData?.error || 'The Admin server did not confirm this approval. Refresh the request and try again.');
+  }
+  if (response && response.status !== 404 && response.status < 500) {
+    const responseData = await response.json().catch(() => null) as { error?: string } | null;
+    throw new Error(responseData?.error || `Could not approve this request (HTTP ${response.status}).`);
+  }
+  await approvePrivateOrderWithFirestore(orderId);
 }
 
 export function subscribeToOrdersForUser(
@@ -1054,7 +1313,7 @@ export async function submitBuyerDepositProof(orderId: string, user: User, scree
     }
     if (order.status === 'Payment SS Uploaded - Pending Admin Verification' &&
       order.paymentScreenshot?.dataUrl === screenshot.dataUrl) return;
-    if (!isBankDepositDue(order.status) || !(Number(order.lockedPriceUSD) > 0)) {
+    if (order.stripePaymentStatus === 'succeeded' || !isBankDepositDue(order.status) || !(Number(order.lockedPriceUSD) > 0)) {
       throw new Error('This order is no longer awaiting a deposit screenshot.');
     }
     transaction.update(orderRef, {
@@ -1063,6 +1322,54 @@ export async function submitBuyerDepositProof(orderId: string, user: User, scree
       paymentSuccess: false,
       serverUpdatedAt: serverTimestamp(),
     });
+  });
+}
+
+/**
+ * Release an active Rider using the current server order as the transaction base.
+ * This intentionally does not compare the whole cached chat/order object: a new
+ * chat message arriving just before the release must not block the Buyer action.
+ */
+export async function releaseBuyerOrderRider(orderId: string, user: User): Promise<void> {
+  const orderRef = doc(db, 'orders', orderId);
+  const releasedRider = await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(orderRef);
+    const current = snapshot.data() as SourcingOrder | undefined;
+    if (!current || current.buyerUid !== user.uid) {
+      throw new Error('This order is unavailable for your account. Refresh and try again.');
+    }
+    if (current.status === 'Approved - Live in Rider Marketplace' && current.marketplaceOpen &&
+        !current.assignedRiderUid && !current.assignedRiderId) return null;
+    if (!['In Chat & Price Negotiation', 'Quote Received - Action Required'].includes(current.status) ||
+        !current.assignedRiderUid) {
+      throw new Error('This Rider can no longer be released. Refresh the order to see its current status.');
+    }
+    const released = releaseRiderOnDealNotMade(current);
+    transaction.update(orderRef, {
+      status: 'Approved - Live in Rider Marketplace',
+      marketplaceOpen: true,
+      assignedRiderUid: deleteField(),
+      assignedRiderId: deleteField(),
+      assignedRiderName: deleteField(),
+      assignedRiderCity: deleteField(),
+      assignedRiderRating: deleteField(),
+      riderQuotedProductPriceUSD: deleteField(),
+      productPriceFinalizedByCustomer: false,
+      productAmountUSD: deleteField(),
+      proposedPriceUSD: deleteField(),
+      lockedPriceUSD: deleteField(),
+      lockedPricePKR: deleteField(),
+      declinedRiderIds: released.declinedRiderIds || [],
+      declinedRiderNames: released.declinedRiderNames || [],
+      chatMessages: [],
+      serverUpdatedAt: serverTimestamp(),
+    });
+    return current.assignedRiderName || 'the Rider';
+  });
+
+  if (releasedRider) await logActivityToFirestore({
+    user, role: 'buyer', action: 'order_updated', targetId: orderId,
+    summary: `Buyer released ${releasedRider} from sourcing request #${orderId}`,
   });
 }
 
@@ -1143,12 +1450,135 @@ export async function claimMarketplaceOrder(orderId: string, user: User, rider: 
   });
 }
 
-export async function requestOrderWithdrawal(order: SourcingOrder) {
-  const grossCents = Math.round((order.riderServiceFeeUSD || 0) * 100);
-  const feeCents = Math.round(grossCents / 20);
-  await updateDoc(doc(db, 'orders', order.id), {
-    withdrawal: { grossCents, feeCents, netCents: grossCents - feeCents, status: 'Requested' },
+export async function saveRiderPayoutAccount(
+  uid: string,
+  account: RiderPayoutAccount
+): Promise<RiderPayoutAccount> {
+  const user = auth.currentUser;
+  if (!user || user.uid !== uid) throw new Error('Sign in as this Rider to save payout details.');
+  const safe: RiderPayoutAccount = {
+    method: 'bank',
+    accountTitle: sanitizeRequiredString(account.accountTitle, 2, 120, ''),
+    accountNumber: sanitizeRequiredString(account.accountNumber, 6, 64, ''),
+    ...(account.method === 'bank'
+      ? { bankName: sanitizeRequiredString(account.bankName || '', 2, 100, '') }
+      : {}),
+  };
+  if (!safe.accountTitle || !safe.accountNumber || !safe.bankName) {
+    throw new Error('Enter the account holder, account number and required bank details.');
+  }
+  const profileRef = doc(db, 'users', uid, 'private', 'info');
+  await setDoc(profileRef, {
+    uid,
+    payoutAccount: safe,
     serverUpdatedAt: serverTimestamp(),
+  }, { merge: true });
+  const savedProfile = await getDoc(profileRef);
+  const persisted = parseRiderPayoutAccount(savedProfile.data()?.payoutAccount);
+  if (!persisted || persisted.accountTitle !== safe.accountTitle ||
+      persisted.accountNumber !== safe.accountNumber || persisted.bankName !== safe.bankName) {
+    throw new Error('Bank details were not confirmed by Firestore. Please retry.');
+  }
+  return safe;
+}
+
+export async function requestOrderWithdrawal(order: SourcingOrder) {
+  const user = auth.currentUser;
+  if (!user || order.assignedRiderUid !== user.uid) {
+    throw new Error('Only the assigned Rider can request this payout.');
+  }
+  const orderRef = doc(db, 'orders', order.id);
+  const withdrawalRef = doc(db, 'riderWithdrawals', order.id);
+  const privateRef = doc(db, 'users', user.uid, 'private', 'info');
+  await runTransaction(db, async (tx) => {
+    const [orderSnap, withdrawalSnap, privateSnap] = await Promise.all([
+      tx.get(orderRef), tx.get(withdrawalRef), tx.get(privateRef),
+    ]);
+    const current = orderSnap.data() as SourcingOrder | undefined;
+    const profile = privateSnap.data();
+    const account = profile?.payoutAccount as RiderPayoutAccount | undefined;
+    if (!current || current.assignedRiderUid !== user.uid) throw new Error('This order is not assigned to you.');
+    if (!['Submitted to PakWay House', 'Purchased & In Transit via GENX', 'Delivered'].includes(current.status)) {
+      throw new Error('Payout becomes available after PakWay House handover.');
+    }
+    if (withdrawalSnap.exists() || current.withdrawal) throw new Error('A payout request already exists for this order.');
+    if (!account || !account.accountTitle || !account.accountNumber || !account.bankName) {
+      throw new Error('Add your payout account details before requesting a payout.');
+    }
+    const grossCents = Math.round((current.riderServiceFeeUSD || 0) * 100);
+    if (grossCents <= 0) throw new Error('This order has no payable Rider service fee.');
+    const feeCents = Math.round(grossCents / 20);
+    const request = {
+      id: current.id,
+      orderId: current.id,
+      riderUid: user.uid,
+      riderName: current.assignedRiderName || user.displayName || 'Rider',
+      buyerName: current.buyerName || 'Customer',
+      title: current.title,
+      targetMarket: current.targetMarket,
+      payoutAccount: account,
+      grossCents,
+      feeCents,
+      netCents: grossCents - feeCents,
+      status: 'Requested' as const,
+      requestedAt: serverTimestamp(),
+      serverCreatedAt: serverTimestamp(),
+      serverUpdatedAt: serverTimestamp(),
+    };
+    tx.update(orderRef, {
+      withdrawal: {
+        grossCents, feeCents, netCents: grossCents - feeCents,
+        status: 'Requested', requestedAt: serverTimestamp(),
+      },
+      serverUpdatedAt: serverTimestamp(),
+    });
+    tx.set(withdrawalRef, request);
+  });
+}
+
+export function subscribeToRiderWithdrawalRequests(
+  adminUser: User,
+  onData: (requests: RiderWithdrawalRequest[]) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  if (!isAdminUser(adminUser)) return () => {};
+  return onSnapshot(collection(db, 'riderWithdrawals'), (snapshot) => {
+    onData(snapshot.docs.map((d) => ({
+      ...(d.data() as Omit<RiderWithdrawalRequest, 'id'>), id: d.id,
+    })));
+  }, (error) => {
+    handleFirestoreError(error, OperationType.LIST, 'riderWithdrawals');
+    onError?.(error);
+  });
+}
+
+export async function markRiderWithdrawalPaid(request: RiderWithdrawalRequest): Promise<void> {
+  const adminUser = auth.currentUser;
+  if (!adminUser || !isAdminUser(adminUser)) throw new Error('Only the verified Admin can clear a payout request.');
+  const orderRef = doc(db, 'orders', request.orderId);
+  const withdrawalRef = doc(db, 'riderWithdrawals', request.id);
+  await runTransaction(db, async (tx) => {
+    const [orderSnap, withdrawalSnap] = await Promise.all([tx.get(orderRef), tx.get(withdrawalRef)]);
+    const order = orderSnap.data() as SourcingOrder | undefined;
+    const current = withdrawalSnap.data() as RiderWithdrawalRequest | undefined;
+    if (!order || !current || current.status !== 'Requested' || order.withdrawal?.status !== 'Requested') {
+      throw new Error('This payout was already updated. Refresh the request list.');
+    }
+    if (current.riderUid !== order.assignedRiderUid || current.grossCents !== order.withdrawal.grossCents ||
+        current.feeCents !== order.withdrawal.feeCents || current.netCents !== order.withdrawal.netCents) {
+      throw new Error('Payout details no longer match the order. Review the request again.');
+    }
+    tx.update(withdrawalRef, {
+      status: 'Paid', paidAt: serverTimestamp(), paidBy: adminUser.uid,
+      serverUpdatedAt: serverTimestamp(),
+    });
+    tx.update(orderRef, {
+      withdrawal: {
+        ...order.withdrawal,
+        status: 'Paid', paidAt: serverTimestamp(), paidBy: adminUser.uid,
+      },
+      serverUpdatedAt: serverTimestamp(),
+    });
   });
 }
 
@@ -1207,14 +1637,36 @@ export async function syncOrdersToFirestore(
       continue;
     }
 
+    // Review only changes the request status. Avoid validating or rewriting legacy
+    // order fields and private delivery information as part of this action.
+    if (portalRole === 'admin' && next.status === 'Rejected by Admin' &&
+        ['Pending Admin Review', 'Approved - Live in Rider Marketplace'].includes(prev.status)) {
+      if (!isAdminUser(user)) throw new Error('Sign in with the authorized PakWay Admin account.');
+      await rejectUnclaimedCustomerRequest(next.id);
+      await logActivityToFirestore({
+        user, role: 'admin', action: 'order_rejected',
+        summary: `Rejected sourcing request #${next.id}`, targetId: next.id,
+      });
+      continue;
+    }
+
+    // Admin order subscriptions migrate legacy public delivery addresses in the background.
+    // If the Admin clicks Verify during that migration, the publish rule still sees the old
+    // address and denies the status change. Finish the privacy migration before publishing.
+    if (
+      portalRole === 'admin' &&
+      next.status === 'Approved - Live in Rider Marketplace' &&
+      (prev.status === 'Pending Admin Review' || prev.status === 'Rejected by Admin')
+    ) {
+      await migrateDelivery(next.id);
+    }
+
+    if (prev === next) continue;
     const enrichedNext: SourcingOrder = {
       ...next,
       marketplaceOpen: next.status === 'Approved - Live in Rider Marketplace',
-      assignedRiderUid:
-        next.assignedRiderName === undefined
-          ? undefined
-          : next.assignedRiderUid ||
-            (portalRole === 'rider' ? user.uid : prev.assignedRiderUid),
+      assignedRiderUid: next.assignedRiderUid ?? (next.assignedRiderName
+        ? (portalRole === 'rider' ? user.uid : prev.assignedRiderUid) : undefined),
     };
 
     const patch: Record<string, unknown> = {};
@@ -1245,7 +1697,16 @@ export async function syncOrdersToFirestore(
       patch.serverUpdatedAt = serverTimestamp();
       const path = `orders/${next.id}`;
       try {
-        await updateDoc(doc(db, 'orders', next.id), patch);
+        const ref = doc(db, 'orders', next.id);
+        await runTransaction(db, async tx => {
+          const current = (await tx.get(ref)).data();
+          if (!current || current.status !== prev.status || current.assignedRiderUid !== prev.assignedRiderUid ||
+              Object.keys(patch).some(key => key !== 'serverUpdatedAt' &&
+                JSON.stringify(current[key]) !== JSON.stringify(prev[key as keyof SourcingOrder]))) {
+            throw new Error('Order changed. Reopen it and try again.');
+          }
+          tx.update(ref, { ...patch, serverUpdatedAt: serverTimestamp() });
+        });
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }

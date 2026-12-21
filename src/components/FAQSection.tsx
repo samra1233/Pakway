@@ -12,8 +12,8 @@ const FAQS: FaqItem[] = [
     a: 'Once your local Lahore shopper purchases and inspects your items from the Lahore bazaar (Liberty Market, Anarkali, Gulberg, or Azam Cloth Market), they seal the parcel and hand it over to the NexGen Worldwide Logistic Services hub in Lahore. NexGen Worldwide Logistic Services clears export customs and flies your package directly to your doorstep in the UK, USA, Canada, or UAE.',
   },
   {
-    q: 'How is my payment protected through Allied Bank escrow?',
-    a: 'After you confirm a shopper’s quote, you transfer the agreed amount to our official Allied Bank corporate account and upload the deposit receipt. PakWay Admin verifies the slip and holds the funds safely in escrow until your items are purchased and handed over to NexGen Worldwide Logistic Services.',
+    q: 'How is my payment protected through PakWay escrow?',
+    a: 'After you confirm a shopper’s quote, transfer the agreed amount to the payment account shown on the deposit page and upload the deposit receipt. PakWay Admin verifies the slip and holds the funds in escrow until your items are purchased and handed over to NexGen Worldwide Logistic Services.',
   },
   {
     q: 'Can shoppers arrange custom tailoring and measurements?',
@@ -45,7 +45,7 @@ export const FAQSection: React.FC = () => {
             Frequently Asked Questions
           </h2>
           <p className="text-sm sm:text-base text-slate-500 max-w-lg mx-auto leading-relaxed">
-            Clear answers on local bazaar sourcing, Allied Bank escrow, and NexGen Worldwide Logistic Services air delivery.
+            Clear answers on local bazaar sourcing, PakWay payment escrow, and NexGen Worldwide Logistic Services air delivery.
           </p>
         </div>
 

@@ -43,13 +43,13 @@ export const TrustSection: React.FC<TrustSectionProps> = ({ onNavigateToAuth }) 
     {
       num: 'STEP 03',
       title: 'Escrow Payment Proof & Admin Approval',
-      sub: 'Allied Bank Escrow & SS Upload',
-      desc: 'Once the rider locks the deal price, the customer transfers the payment to PakWay Allied Bank Escrow and uploads the Payment Screenshot (SS). Admin verifies the payment proof to unlock rider purchasing.',
+      sub: 'PakWay Escrow & SS Upload',
+      desc: 'Once the rider locks the deal price, the customer transfers the payment to the account shown on the deposit page and uploads the Payment Screenshot (SS). Admin verifies the payment proof to unlock rider purchasing.',
       rules: [
         'Customer uploads bank transfer screenshot (SS) & reference ID',
         'Admin verifies payment proof & authorizes rider to buy product',
       ],
-      badge: '100% Allied Bank Escrow Verified',
+      badge: 'PakWay Escrow Payment Verified',
       icon: CreditCard,
     },
     {
@@ -163,7 +163,7 @@ export const TrustSection: React.FC<TrustSectionProps> = ({ onNavigateToAuth }) 
         <div className="mt-10 rounded-[2rem] bg-white border border-slate-200/90 shadow-md p-8 sm:p-10 flex flex-col md:flex-row md:items-center justify-between gap-6 relative overflow-hidden">
           <div className="space-y-2 max-w-xl relative">
             <div className="text-[11px] font-bold uppercase tracking-[0.18em] text-emerald-700">
-              Allied Bank Corporate Escrow · NexGen Worldwide Logistic Services
+              PakWay Payment Escrow · NexGen Worldwide Logistic Services
             </div>
             <h3 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
               Ready to Source From Pakistan?

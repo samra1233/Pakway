@@ -62,10 +62,13 @@ export function validateBuyerSignup(data: BuyerSignupData, requirePassword = tru
   };
 }
 
-/** Validates mandatory Rider phone, hub city, and 3 KYC scan uploads. */
+export const RIDER_CITY_HUB = 'Lahore Hub';
+export const RIDER_ADDRESS_MAX_LENGTH = 300;
+
+/** The operating hub is assigned automatically. Only the address is entered by the rider. */
 export function validateRiderKycOnboarding(input: {
   phone?: string;
-  city?: string;
+  homeAddress?: string;
   cnicFront?: UploadedDoc | null;
   cnicBack?: UploadedDoc | null;
   licenseDoc?: UploadedDoc | null;
@@ -76,8 +79,10 @@ export function validateRiderKycOnboarding(input: {
     errors.phone = 'Please provide a valid Pakistani mobile number (e.g. 0300 1234567).';
   }
 
-  if (!input.city || input.city.trim() === '') {
-    errors.city = 'Please select your operating city in Pakistan.';
+  if (!input.homeAddress?.trim()) {
+    errors.homeAddress = 'Please enter your home address in Lahore.';
+  } else if (input.homeAddress.trim().length > RIDER_ADDRESS_MAX_LENGTH) {
+    errors.homeAddress = `Please limit the address to ${RIDER_ADDRESS_MAX_LENGTH} characters.`;
   }
 
   if (!input.cnicFront) {

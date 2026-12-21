@@ -1,5 +1,5 @@
-import React from 'react';
-import { ShieldCheck, Plane } from 'lucide-react';
+import React, { useRef } from 'react';
+import { Plane } from 'lucide-react';
 import { AuthMode } from '../types/index.ts';
 import { PakWayLogo } from './PakWayLogo.tsx';
 
@@ -9,6 +9,20 @@ interface FooterProps {
 }
 
 export const Footer: React.FC<FooterProps> = ({ onNavigateToAuth, onNavigateHome }) => {
+  const logoTapRef = useRef({ count: 0, timer: 0 });
+  const handleLogoClick = () => {
+    logoTapRef.current.count += 1;
+    window.clearTimeout(logoTapRef.current.timer);
+    if (logoTapRef.current.count >= 7) {
+      logoTapRef.current.count = 0;
+      onNavigateToAuth('login', 'admin');
+      return;
+    }
+    logoTapRef.current.timer = window.setTimeout(() => {
+      logoTapRef.current.count = 0;
+      onNavigateHome();
+    }, 1800);
+  };
   return (
     <footer className="glass-navbar border-t border-white/80 py-14 mt-10">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -18,7 +32,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigateToAuth, onNavigateHome
           {/* Brand Col with Official Logo */}
           <div className="space-y-3 md:col-span-1">
             <button
-              onClick={onNavigateHome}
+              onClick={handleLogoClick}
               className="flex items-center text-left focus:outline-none cursor-pointer"
             >
               <PakWayLogo size="md" />
@@ -58,7 +72,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigateToAuth, onNavigateHome
               </li>
               <li>
                 <a href="#trust" className="hover:text-emerald-700 transition-colors">
-                  Allied Bank Escrow Guarantee
+                  PakWay Payment Protection
                 </a>
               </li>
             </ul>
@@ -94,7 +108,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigateToAuth, onNavigateHome
             </ul>
           </div>
 
-          {/* Administration */}
+          {/* Platform support */}
           <div className="space-y-3">
             <h4 className="text-xs font-bold text-slate-900">
               Platform & Governance
@@ -104,15 +118,6 @@ export const Footer: React.FC<FooterProps> = ({ onNavigateToAuth, onNavigateHome
                 <a href="#faq" className="hover:text-emerald-700 transition-colors">
                   Support & FAQ
                 </a>
-              </li>
-              <li>
-                <button
-                  onClick={() => onNavigateToAuth('login', 'admin')}
-                  className="text-slate-600 hover:text-emerald-700 transition-colors flex items-center gap-1.5 cursor-pointer"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Admin Clearance Portal</span>
-                </button>
               </li>
               <li className="pt-1 text-[11px] text-slate-500">
                 Audited corporate escrow accounts in Pakistan.
@@ -128,7 +133,7 @@ export const Footer: React.FC<FooterProps> = ({ onNavigateToAuth, onNavigateHome
             &copy; {new Date().getFullYear()} PakWay. All rights reserved.
           </div>
           <div className="flex items-center gap-3">
-            <span>Allied Bank Escrow</span>
+            <span>PakWay Payment Escrow</span>
             <span>·</span>
             <span>NexGen Worldwide Logistic Services</span>
           </div>

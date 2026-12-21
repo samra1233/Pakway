@@ -27,7 +27,7 @@ const STEPS = [
     code: '02',
     title: 'Rider Price Lock',
     summary:
-      'Your verified Lahore rider confirms item stock and locks one fixed Allied Bank escrow total.',
+      'Your verified Lahore rider confirms item stock and locks one fixed PakWay escrow total.',
     outcome: 'Locked price guarantee',
     icon: Lock,
   },
@@ -140,7 +140,7 @@ export const HowItWorks: React.FC<HowItWorksProps> = ({ onNavigateToAuth }) => {
         <div className="mt-8 pt-5 border-t border-emerald-950/10 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-medium">
             <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-            <span className="font-semibold text-slate-800">Allied Bank Corporate Escrow</span>
+            <span className="font-semibold text-slate-800">PakWay Payment Escrow</span>
             <span aria-hidden="true" className="text-slate-400">·</span>
             <span>Original Store Receipt Included</span>
             <span aria-hidden="true" className="text-slate-400">·</span>

@@ -232,6 +232,7 @@ export function isActiveAssignedOrderForRider(
   return (
     order.status !== 'Pending Admin Review' &&
     order.status !== 'Rejected by Admin' &&
+    order.status !== 'Submitted to PakWay House' &&
     order.status !== 'Delivered'
   );
 }

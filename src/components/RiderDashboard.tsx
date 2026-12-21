@@ -22,6 +22,7 @@ import {
   MessageSquare,
   Package,
   Receipt,
+  RefreshCw,
   Send,
   ShieldCheck,
   ShoppingBag,
@@ -36,12 +37,13 @@ import {
 } from 'lucide-react';
 import {
   SourcingOrder,
-  SourcingProductItem,
   RiderProfile,
   ChatMessage,
   Page,
   RiderServiceFeeConfig,
   RiderServiceFeeTier,
+  UploadedDoc,
+  RiderPayoutAccount,
 } from '../types/index.ts';
 import { RiderPurchaseSteps } from './RiderPurchaseSteps.tsx';
 import { PakWayLogo } from './PakWayLogo.tsx';
@@ -58,16 +60,20 @@ import {
   hasCustomerPaidForOrder,
   getRiderPayoutUSD,
 } from '../utils/riderDealLogic.ts';
+import { formatSourceRequestPrice, getSourceRequestItems, orderCustomerName } from '../utils/sourceRequestDetails.ts';
 
 import { compressImageFileToDataUrl } from '../utils/imageCompression.ts';
 import {
   hasRiderSubmittedKycDocs,
+  RIDER_CITY_HUB,
+  RIDER_ADDRESS_MAX_LENGTH,
   isRiderApprovedForPortal,
 } from '../utils/auth-validation.ts';
 
 import {
   claimMarketplaceOrder,
   lockOrderProductPrice,
+  saveRiderPayoutAccount,
   requestOrderWithdrawal,
   sendOrderChatMessage,
 } from '../services/firestoreSync.ts';
@@ -94,7 +100,8 @@ type RiderSubPage =
   | 'city-orders'
   | 'buyer-chat'
   | 'purchase-dispatch'
-  | 'earnings-kyc';
+  | 'earnings-kyc'
+  | 'profile-kyc';
 
 const PKR_PER_USD = 278;
 
@@ -140,39 +147,56 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
     fullName: rider.fullName || '',
     email: rider.email || '',
     phone: rider.phone || '',
-    city: rider.city || 'Lahore Hub',
     cnicNumber: rider.cnicNumber || '',
     homeAddress: rider.homeAddress || '',
     vehicleType: rider.vehicleType || 'motorcycle',
     vehicleModel: rider.vehicleModel || '',
     registrationPlate: rider.registrationPlate || '',
     cnicFrontUrl: rider.cnicFrontUrl || '',
+      cnicFrontDataUrl: rider.cnicFrontDataUrl || '',
     cnicBackUrl: rider.cnicBackUrl || '',
+      cnicBackDataUrl: rider.cnicBackDataUrl || '',
     licenseUrl: rider.licenseUrl || '',
+      licenseDataUrl: rider.licenseDataUrl || '',
   });
   const [isSavingRiderProfile, setIsSavingRiderProfile] = useState(false);
   const [riderProfileError, setRiderProfileError] = useState('');
   const cnicFrontInputRef = useRef<HTMLInputElement | null>(null);
   const cnicBackInputRef = useRef<HTMLInputElement | null>(null);
   const licenseInputRef = useRef<HTMLInputElement | null>(null);
+  const [payoutAccountDraft, setPayoutAccountDraft] = useState<RiderPayoutAccount>({
+    method: rider.payoutAccount?.method || 'bank',
+    accountTitle: rider.payoutAccount?.accountTitle || '',
+    accountNumber: rider.payoutAccount?.accountNumber || '',
+    bankName: rider.payoutAccount?.bankName || '',
+  });
+  const [savedPayoutAccount, setSavedPayoutAccount] = useState<RiderPayoutAccount | undefined>(rider.payoutAccount);
+  const [savingPayoutAccount, setSavingPayoutAccount] = useState(false);
+  const [payoutAccountError, setPayoutAccountError] = useState('');
 
   useEffect(() => {
     setRiderProfileDraft({
       fullName: rider.fullName || '',
       email: rider.email || '',
       phone: rider.phone || '',
-      city: rider.city || 'Lahore Hub',
       cnicNumber: rider.cnicNumber || '',
       homeAddress: rider.homeAddress || '',
       vehicleType: rider.vehicleType || 'motorcycle',
       vehicleModel: rider.vehicleModel || '',
       registrationPlate: rider.registrationPlate || '',
       cnicFrontUrl: rider.cnicFrontUrl || '',
+      cnicFrontDataUrl: rider.cnicFrontDataUrl || '',
       cnicBackUrl: rider.cnicBackUrl || '',
+      cnicBackDataUrl: rider.cnicBackDataUrl || '',
       licenseUrl: rider.licenseUrl || '',
+      licenseDataUrl: rider.licenseDataUrl || '',
     });
     if (rider.kycStatus === 'Rejected') {
       setIsEditingGateKyc(true);
+    }
+    if (rider.payoutAccount) {
+      setPayoutAccountDraft(rider.payoutAccount);
+      setSavedPayoutAccount(rider.payoutAccount);
     }
   }, [rider]);
 
@@ -229,7 +253,11 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
 
   const activeOrderObj =
     (activeChatOrderId
-      ? assignedOrders.find((order) => order.id === activeChatOrderId) || primaryCityOrder
+      ? assignedOrders.find(
+          (order) =>
+            order.id === activeChatOrderId &&
+            isActiveAssignedOrderForRider(order, rider.uid)
+        ) || primaryCityOrder
       : primaryCityOrder) || null;
 
   const inspectedRiderOrder =
@@ -239,12 +267,8 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
 
   // NOTE: Customer address details are NEVER exposed on the Rider Dashboard!
   const activeChatDeal = {
-    id: activeOrderObj ? activeOrderObj.id : 'NONE',
-    buyerName: activeOrderObj?.buyerName || 'Customer',
+    buyerName: activeOrderObj ? orderCustomerName(activeOrderObj) : 'Customer',
     buyerLocation: activeOrderObj?.buyerCountry || 'Overseas',
-    shortBuyerLabel: activeOrderObj
-      ? `${activeOrderObj.buyerName || 'Customer'} (${activeOrderObj.buyerCountry || 'Overseas'})`
-      : 'No Active Order',
     itemShortTitle: activeOrderObj
       ? activeOrderObj.title.split('(')[0].trim()
       : 'No Active Order',
@@ -261,6 +285,9 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
 
   const chatMessages: ChatMessage[] = activeOrderObj?.chatMessages || [];
   const [chatInput, setChatInput] = useState<string>('');
+  const [chatAttachmentDraft, setChatAttachmentDraft] = useState<UploadedDoc | null>(null);
+  const [readingChatAttachment, setReadingChatAttachment] = useState(false);
+  const chatFileInputRef = useRef<HTMLInputElement>(null);
 
   // Dynamic 5% Bill Generation Input (Negotiated Product Price in USD)
   const [negotiatedProductPriceInput, setNegotiatedProductPriceInput] =
@@ -271,6 +298,37 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
     setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
     }, 5500);
+  };
+
+  const handleSavePayoutAccount = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setPayoutAccountError('');
+    const account = {
+      ...payoutAccountDraft,
+      accountTitle: payoutAccountDraft.accountTitle.trim(),
+      accountNumber: payoutAccountDraft.accountNumber.trim().replace(/\s+/g, ''),
+      method: 'bank' as const,
+      bankName: payoutAccountDraft.bankName?.trim(),
+    };
+    if (!account.accountTitle || account.accountTitle.length < 2 || !account.accountNumber || account.accountNumber.length < 6 || !account.bankName) {
+      setPayoutAccountError('Enter bank name, account holder name and IBAN or account number.');
+      return;
+    }
+    if (!rider.uid) {
+      setPayoutAccountError('Your Rider account could not be verified. Sign in again and retry.');
+      return;
+    }
+    setSavingPayoutAccount(true);
+    try {
+      const saved = await saveRiderPayoutAccount(rider.uid, account);
+      setSavedPayoutAccount(saved);
+      setPayoutAccountDraft(saved);
+      triggerToast('Payout account saved securely.');
+    } catch (error) {
+      setPayoutAccountError(error instanceof Error ? error.message : 'Could not save payout account. Please retry.');
+    } finally {
+      setSavingPayoutAccount(false);
+    }
   };
 
   const navigateToRiderPage = (targetPage: RiderSubPage) => {
@@ -357,7 +415,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
     }
     navigateToRiderPage('buyer-chat');
     triggerToast(
-      `Order #${order.id} selected! Opened dedicated Buyer Chat & Product Price page.`
+      `Opened chat with ${orderCustomerName(order)} for ${order.title}.`
     );
   };
 
@@ -412,8 +470,37 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
   React.useEffect(() => {
     setChatError('');
     setChatInput('');
-    
+    setChatAttachmentDraft(null);
   }, [activeOrderObj?.id, activeOrderObj?.assignedRiderUid]);
+
+  const handleChatImageSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setChatError('Attach a JPG, PNG or WebP image.');
+      return;
+    }
+    setReadingChatAttachment(true);
+    setChatError('');
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file);
+      if (!/^data:image\/(jpeg|png|webp);base64,/.test(dataUrl) || dataUrl.length > 300000) {
+        throw new Error('Choose a smaller image for chat.');
+      }
+      setChatAttachmentDraft({
+        name: file.name.slice(0, 200),
+        size: file.size,
+        type: dataUrl.slice(5, dataUrl.indexOf(';')),
+        dataUrl,
+        uploadedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      setChatError(error instanceof Error ? error.message : 'Could not attach this image.');
+    } finally {
+      setReadingChatAttachment(false);
+    }
+  };
 
   const sendChat = async (prompt?: string) => {
     if (sendingChat) return;
@@ -423,7 +510,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
       return;
     }
     const text = (prompt ?? chatInput).trim();
-    const attachment = undefined;
+    const attachment = prompt ? undefined : chatAttachmentDraft || undefined;
     if (!text && !attachment) return;
     setSendingChat(true);
     setChatError('');
@@ -435,7 +522,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
       });
       if (!prompt) {
         setChatInput('');
-        
+        setChatAttachmentDraft(null);
       }
     } catch (error) {
       setChatError(error instanceof Error ? error.message : 'Message could not be sent. Please retry.');
@@ -459,41 +546,37 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
   // =====================================================================
   // PAGE 3 HANDLERS: SHOP PURCHASE RECEIPT UPLOAD & CARGO HANDOVER
   // =====================================================================
-  // Rider Earnings Ledger records built strictly from real orders (all waste/seed orders removed!)
-  const riderLedgerRecords = myOrders.map((ord) => {
-    const prodUSD = ord.productAmountUSD || 0;
-    const feeUSD =
-      ord.riderServiceFeeUSD ??
-      (ord.riderFeeTier === 'extra-full-day'
-        ? riderFeeConfig.extraFullDayFeeUSD
-        : riderFeeConfig.regularPerOrderFeeUSD);
-    const rTotalUSD = prodUSD > 0 ? prodUSD + feeUSD : 0;
-    const pw5USD = prodUSD > 0 ? Number((rTotalUSD * 0.05).toFixed(2)) : 0;
-    const escrowUSD = prodUSD > 0 ? Number((rTotalUSD + pw5USD).toFixed(2)) : 0;
-    return {
-      id: ord.id,
-      itemTitle: ord.title,
-      market: ord.targetMarket,
-      buyer: `${ord.buyerName || 'Customer'} · ${ord.buyerCountry || 'Overseas'}`,
-      productAmountUSD: prodUSD,
-      riderFeeUSD: feeUSD,
-      riderTotalUSD: prodUSD > 0 ? getRiderPayoutUSD(ord, prodUSD, feeUSD) : 0,
-      pakway5FeeUSD: pw5USD,
-      buyerEscrowUSD: escrowUSD,
-      status: ord.status,
-    };
-  });
-
-  const totalRiderPayoutUSD = riderLedgerRecords.reduce(
-    (sum, r) => sum + r.riderTotalUSD,
+  const riderCompletedStatuses = new Set([
+    'Submitted to PakWay House',
+    'Purchased & In Transit via GENX',
+    'Delivered',
+  ]);
+  const completedRiderOrders = myOrders.filter((order) =>
+    riderCompletedStatuses.has(order.status)
+  );
+  const handedOverOrders = myOrders.filter(
+    (order) => order.status === 'Submitted to PakWay House'
+  );
+  const eligibleOrders = completedRiderOrders.filter(
+    (order) => !order.withdrawal && (order.riderServiceFeeUSD || 0) > 0
+  );
+  const withdrawalHistory = completedRiderOrders.filter((order) => Boolean(order.withdrawal));
+  const serviceCents = (order: SourcingOrder) => Math.round((order.riderServiceFeeUSD || 0) * 100);
+  const earnedCents = completedRiderOrders.reduce((sum, order) => sum + serviceCents(order), 0);
+  const availableCents = eligibleOrders.reduce((sum, order) => sum + serviceCents(order), 0);
+  const withdrawalFeeCents = eligibleOrders.reduce(
+    (sum, order) => sum + Math.round(serviceCents(order) / 20),
     0
   );
-  const delivered = myOrders.filter((order) => order.status === 'Delivered');
-  const eligibleOrders = delivered.filter((order) => !order.withdrawal && (order.riderServiceFeeUSD || 0) > 0);
-  const serviceCents = (order: SourcingOrder) => Math.round((order.riderServiceFeeUSD || 0) * 100);
-  const earnedCents = delivered.reduce((sum, order) => sum + serviceCents(order), 0);
-  const availableCents = eligibleOrders.reduce((sum, order) => sum + serviceCents(order), 0);
-  const requestedNetCents = delivered.reduce((sum, order) => sum + (order.withdrawal?.netCents || 0), 0);
+  const availableNetCents = availableCents - withdrawalFeeCents;
+  const pendingNetCents = withdrawalHistory.reduce(
+    (sum, order) => sum + (order.withdrawal?.status === 'Requested' ? order.withdrawal.netCents : 0),
+    0
+  );
+  const paidNetCents = withdrawalHistory.reduce(
+    (sum, order) => sum + (order.withdrawal?.status === 'Paid' ? order.withdrawal.netCents : 0),
+    0
+  );
 
   const kycInputClass =
     'w-full px-4 py-3 rounded-xl bg-slate-50/70 hover:bg-slate-50 border border-slate-200/90 focus:border-emerald-600 focus:bg-white focus:ring-4 focus:ring-emerald-500/10 text-sm font-medium text-slate-900 placeholder:text-slate-400 transition-all outline-none';
@@ -504,19 +587,14 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    compressImageFileToDataUrl(file)
-      .then(() => {
-        setRiderProfileDraft((prev) => ({
-          ...prev,
-          [field]: file.name,
-        }));
-      })
-      .catch(() => {
-        setRiderProfileDraft((prev) => ({
-          ...prev,
-          [field]: file.name,
-        }));
-      });
+    if (!['image/png', 'image/jpeg', 'image/webp', 'application/pdf'].includes(file.type)) {
+      setRiderProfileError('Choose a JPG, PNG, WebP or PDF document.');
+      return;
+    }
+    compressImageFileToDataUrl(file).then(dataUrl => {
+      if (!dataUrl || dataUrl.length > 240000) { setRiderProfileError('Choose a smaller KYC file.'); return; }
+      setRiderProfileDraft(prev => ({ ...prev, [field]: file.name, [field.replace('Url', 'DataUrl')]: dataUrl }));
+    }).catch(() => setRiderProfileError('Could not read the KYC file.'));
   };
 
   const handleSaveRiderKycProfile = async (e: React.FormEvent) => {
@@ -526,12 +604,11 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
     if (
       !riderProfileDraft.fullName.trim() ||
       !riderProfileDraft.phone.trim() ||
-      !riderProfileDraft.city.trim() ||
       !riderProfileDraft.cnicNumber.trim() ||
       !riderProfileDraft.homeAddress.trim()
     ) {
       setRiderProfileError(
-        'Please complete your Full Name, Phone Number, City Hub, CNIC Number, and Home Address.'
+        'Please complete your Full Name, Phone Number, CNIC Number, and Home Address.'
       );
       return;
     }
@@ -549,30 +626,35 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
 
     setIsSavingRiderProfile(true);
     try {
+      const documentsChanged = (['cnicFrontDataUrl', 'cnicBackDataUrl', 'licenseDataUrl'] as const)
+        .some(key => riderProfileDraft[key] !== (rider[key] || ''));
       const updatedRider: RiderProfile = {
         ...rider,
         fullName: riderProfileDraft.fullName.trim(),
         email: riderProfileDraft.email.trim() || rider.email,
         phone: riderProfileDraft.phone.trim(),
-        city: riderProfileDraft.city.trim(),
+        city: RIDER_CITY_HUB,
         cnicNumber: riderProfileDraft.cnicNumber.trim(),
         homeAddress: riderProfileDraft.homeAddress.trim(),
         vehicleType: riderProfileDraft.vehicleType as 'motorcycle' | 'car' | 'van',
         vehicleModel: riderProfileDraft.vehicleModel.trim() || undefined,
         registrationPlate: riderProfileDraft.registrationPlate.trim() || undefined,
         cnicFrontUrl: riderProfileDraft.cnicFrontUrl.trim(),
+        cnicFrontDataUrl: riderProfileDraft.cnicFrontDataUrl || undefined,
         cnicBackUrl: riderProfileDraft.cnicBackUrl.trim(),
+        cnicBackDataUrl: riderProfileDraft.cnicBackDataUrl || undefined,
         licenseUrl: riderProfileDraft.licenseUrl.trim(),
+        licenseDataUrl: riderProfileDraft.licenseDataUrl || undefined,
         profileCompleted: true,
         kycStatus:
-          rider.kycStatus === 'KYC Verified'
+          rider.kycStatus === 'KYC Verified' && !documentsChanged
             ? 'KYC Verified'
             : 'Pending Verification',
       };
       await onUpdateRiderProfile?.(updatedRider);
       setIsEditingGateKyc(false);
       triggerToast(
-        rider.kycStatus === 'KYC Verified'
+        updatedRider.kycStatus === 'KYC Verified'
           ? 'Your Rider profile details have been updated.'
           : 'KYC details submitted! Access unlocks automatically once Admin verifies your account.'
       );
@@ -622,7 +704,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               Rider KYC &amp; Profile Verification
             </h2>
             <p className="text-xs sm:text-sm text-slate-500 mt-1">
-              Provide accurate CNIC details, mobile number, city hub, vehicle info, and all 3 KYC document scans for Admin review.
+              Provide accurate CNIC details, mobile number, home address, vehicle info, and all 3 KYC document scans for Admin review.
             </p>
           </div>
           <span
@@ -705,31 +787,10 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-2">
-                Assigned City Hub <span className="text-rose-500">*</span>
+              <label htmlFor="rider-assigned-city" className="block text-xs font-semibold text-slate-700 mb-2">
+                Assigned City
               </label>
-              <select
-                value={riderProfileDraft.city}
-                onChange={(e) =>
-                  setRiderProfileDraft((prev) => ({
-                    ...prev,
-                    city: e.target.value,
-                  }))
-                }
-                className={kycInputClass}
-              >
-                <option value="Lahore Hub">Lahore Hub (All Lahore Markets)</option>
-                <option value="Lahore — Liberty & Gulberg Hub">Lahore — Liberty &amp; Gulberg Hub</option>
-                <option value="Lahore — Anarkali & Old City Hub">Lahore — Anarkali &amp; Old City Hub</option>
-                <option value="Lahore — Azam Cloth & Ichhra Hub">Lahore — Azam Cloth &amp; Ichhra Hub</option>
-                <option value="Lahore — Packages Mall & DHA Hub">Lahore — Packages Mall &amp; DHA Hub</option>
-                <option value="Karachi Hub">Karachi Hub</option>
-                <option value="Islamabad Hub">Islamabad Hub</option>
-                <option value="Rawalpindi Hub">Rawalpindi Hub</option>
-                <option value="Faisalabad Hub">Faisalabad Hub</option>
-                <option value="Multan Hub">Multan Hub</option>
-                <option value="Sialkot Hub">Sialkot Hub</option>
-              </select>
+              <input id="rider-assigned-city" readOnly value={RIDER_CITY_HUB} className={kycInputClass} />
             </div>
 
             <div>
@@ -778,7 +839,9 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               <input
                 type="text"
                 required
-                placeholder="House #, Street, Area, City"
+                placeholder="House no., street, area"
+                autoComplete="street-address"
+                maxLength={RIDER_ADDRESS_MAX_LENGTH}
                 value={riderProfileDraft.homeAddress}
                 onChange={(e) =>
                   setRiderProfileDraft((prev) => ({
@@ -925,7 +988,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
       id: 'city-orders',
       stepNumber: '01',
       title: `${displayCityName} Orders`,
-      subtitle: 'Browse & quote city requests',
+      subtitle: 'Browse local requests',
       badge: `${visibleCityRequests.length}`,
       icon: Store,
     },
@@ -933,29 +996,39 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
       id: 'buyer-chat',
       stepNumber: '02',
       title: 'Buyer Chat & Price',
-      subtitle: 'Negotiate & lock item rate',
-      badge: activeOrderObj ? `#${activeOrderObj.id}` : 'Idle',
+      subtitle: 'Agree on the final price',
+      badge: activeOrderObj ? orderCustomerName(activeOrderObj) : 'Idle',
       icon: MessageSquare,
     },
     {
       id: 'purchase-dispatch',
       stepNumber: '03',
       title: 'Purchase & Handover',
-      subtitle: 'Buy & submit to PakWay House',
+      subtitle: 'Drop off at PakWay House',
       badge: activeOrderObj
         ? activeOrderObj.purchaseReceipt
           ? 'Ready'
           : 'Active'
-        : '0',
+        : handedOverOrders.length > 0
+          ? 'Handover done'
+          : '0',
       icon: Receipt,
     },
     {
       id: 'earnings-kyc',
       stepNumber: '04',
-      title: 'Earnings & KYC',
-      subtitle: 'Payout ledger & verification',
-      badge: `$${totalRiderPayoutUSD.toFixed(0)}`,
+      title: 'Earnings & Withdraw',
+      subtitle: 'Balance and payout requests',
+      badge: `$${(earnedCents / 100).toFixed(0)}`,
       icon: Wallet,
+    },
+    {
+      id: 'profile-kyc',
+      stepNumber: '05',
+      title: 'Profile & KYC',
+      subtitle: 'Identity and verification',
+      badge: rider.kycStatus === 'KYC Verified' ? 'Verified' : 'Review',
+      icon: UserCheck,
     },
   ];
 
@@ -1053,7 +1126,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               </h1>
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
                 {!hasSubmittedKycDocuments
-                  ? 'Riders must complete identity verification (CNIC Front, CNIC Back, Driving License, phone, and Lahore City Hub) and receive Admin approval before accessing City Orders or Buyer Chat.'
+                  ? 'Riders must complete identity verification (CNIC Front, CNIC Back, Driving License, phone, and home address) and receive Admin approval before accessing City Orders or Buyer Chat.'
                   : rider.kycStatus === 'Rejected'
                   ? 'Your previous KYC review was rejected by Admin. Correct your details and re-upload clear document scans below for approval.'
                   : 'Your KYC documents have been submitted to PakWay Admin. City Orders, Buyer Chat, Cargo Dispatch, and Earnings remain locked until Admin approves your account.'}
@@ -1254,10 +1327,9 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
       {/* STEP-BY-STEP WORKSPACE */}
       {/* ================================================================= */}
       <main className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-8">
-        {/* Clean 4-Step Segmented Workspace Bar */}
         <nav
           aria-label="Rider Portal Pages"
-          className="rounded-2xl bg-white border border-slate-200/85 p-1.5 shadow-[0_2px_12px_-6px_rgba(15,23,42,0.06)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5"
+          className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5 rounded-2xl border border-slate-200/90 bg-white p-1.5 shadow-[0_4px_16px_-10px_rgba(15,23,42,0.16)]"
         >
           {stepNavigationItems.map((item) => {
             const Icon = item.icon;
@@ -1266,54 +1338,42 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               <button
                 key={item.id}
                 type="button"
+                aria-current={isActive ? 'page' : undefined}
+                aria-label={`${item.stepNumber} ${item.title}, ${item.subtitle}, ${item.badge}`}
                 onClick={() => navigateToRiderPage(item.id)}
-                className={`text-left rounded-xl px-4 py-3 transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                className={`group flex min-w-0 flex-col items-stretch rounded-xl border p-2.5 text-left sm:px-4 sm:py-3 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 ${
                   isActive
-                    ? 'bg-slate-900 text-white shadow-sm'
-                    : 'hover:bg-slate-50 text-slate-700'
+                    ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
+                    : 'border-slate-100 bg-slate-50/60 text-slate-900 hover:border-emerald-200 hover:bg-emerald-50/60'
                 }`}
               >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                      isActive
-                        ? 'bg-white/10 text-emerald-300'
-                        : 'bg-slate-100 text-slate-600'
+                <span className="flex items-center gap-2">
+                  <span
+                    className={`grid size-7 shrink-0 place-items-center rounded-lg sm:size-8 ${
+                      isActive ? 'bg-emerald-400/15 text-emerald-300' : 'bg-emerald-100/70 text-emerald-800'
                     }`}
                   >
-                    <Icon className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`font-mono text-[10px] font-bold ${
-                          isActive ? 'text-emerald-300' : 'text-slate-400'
-                        }`}
-                      >
-                        {item.stepNumber}
-                      </span>
-                      <span className="font-display text-xs sm:text-sm font-bold truncate">
-                        {item.title}
-                      </span>
-                    </div>
-                    <div
-                      className={`text-[11px] truncate ${
-                        isActive ? 'text-slate-300' : 'text-slate-500'
-                      }`}
-                    >
-                      {item.subtitle}
-                    </div>
-                  </div>
-                </div>
-
-                <span
-                  className={`font-mono text-[11px] font-bold px-2 py-0.5 rounded-md shrink-0 tabular-nums ${
-                    isActive
-                      ? 'bg-emerald-500/20 text-emerald-300'
-                      : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {item.badge}
+                    <Icon className="size-4 sm:size-[18px]" />
+                  </span>
+                  <span className={`hidden shrink-0 sm:inline text-[10px] font-bold tracking-[0.12em] ${isActive ? 'text-emerald-300' : 'text-slate-500'}`}>
+                    STEP {item.stepNumber}
+                  </span>
+                  <span
+                    title={item.badge}
+                    className={`ml-auto min-w-0 truncate rounded-full px-2.5 py-0.5 text-center text-[11px] font-semibold leading-4 tabular-nums ${
+                      isActive
+                        ? 'bg-emerald-400/15 text-emerald-200'
+                        : 'bg-white text-slate-700 ring-1 ring-inset ring-slate-200'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                </span>
+                <span className="mt-2 font-display text-[13px] font-bold leading-snug sm:text-[15px]">
+                  {item.title}
+                </span>
+                <span className={`mt-0.5 hidden text-xs leading-4 sm:block ${isActive ? 'text-slate-300' : 'text-slate-600'}`}>
+                  {item.subtitle}
                 </span>
               </button>
             );
@@ -1366,25 +1426,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               ) : (
                 visibleCityRequests.map((order) => {
                   const isClaimed = Boolean(rider.uid) && order.assignedRiderUid === rider.uid;
-                  const orderItems: SourcingProductItem[] =
-                    order.items && order.items.length > 0
-                      ? order.items
-                      : [
-                          {
-                            id: 'item-fallback',
-                            productType:
-                              order.title.match(/\(([^)]+)\)$/)?.[1] ||
-                              'Sourcing Product',
-                            title:
-                              order.title.split('(')[0].trim() || order.title,
-                            details: order.description,
-                            targetMarket: order.targetMarket,
-                            quantity: order.quantity,
-                            priceKnown: Boolean(order.priceKnown),
-                            estimatedPriceUSD: order.estimatedPriceUSD,
-                            sourceImage: order.sourceImage,
-                          },
-                        ];
+                  const orderItems = getSourceRequestItems(order);
                   const autoTierInfo = resolveOrderAutomaticRiderTier(
                     order,
                     riderFeeConfig
@@ -1402,14 +1444,14 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
 
                   return (
                     <div
-                      key={order.id}
+                      key={order.id} data-testid={`order-${order.id}`}
                       className="rounded-3xl bg-white border border-slate-200/85 p-6 sm:p-7 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.08)] space-y-5"
                     >
                       {/* Clean Header Meta Strip */}
                       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
                         <div className="flex flex-wrap items-center gap-2.5 text-xs">
-                          <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-mono font-bold tabular-nums">
-                            #{order.id}
+                          <span title={orderCustomerName(order)} className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-mono font-bold max-w-full truncate">
+                            {orderCustomerName(order)}
                           </span>
                           <span className="text-slate-500 font-medium">
                             {order.createdAt}
@@ -1460,6 +1502,11 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                                 <span className="text-slate-500 font-mono">
                                   ×{it.quantity || 1}
                                 </span>
+                                {it.priceKnown && typeof it.estimatedPriceUSD === 'number' && (
+                                  <span className="text-emerald-800 font-bold">
+                                    Buyer estimate: ${formatSourceRequestPrice(it.estimatedPriceUSD)}
+                                  </span>
+                                )}
                               </span>
                             ))}
                             {firstAttachedImg && (
@@ -1582,7 +1629,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                                 type="number"
                                 min="1"
                                 step="0.01"
-                                aria-label={`Product Price in USD for order ${order.id}`}
+                                aria-label={`Product Price in USD for ${orderCustomerName(order)} · ${order.title}`}
                                 placeholder="0.00"
                                 value={inlinePriceValue}
                                 onChange={(e) =>
@@ -1654,8 +1701,8 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   <span className="px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200/80 font-semibold text-amber-800">
                     Step 2 · Buyer Chat &amp; Rate Lock
                   </span>
-                  <span className="font-mono font-semibold text-slate-600">
-                    #{activeChatDeal.id} · {activeChatDeal.targetMarket} (Qty {activeChatDeal.quantity})
+                  <span className="font-mono font-semibold text-slate-600 wrap-anywhere">
+                    {activeChatDeal.buyerName} · {activeChatDeal.targetMarket} (Qty {activeChatDeal.quantity})
                   </span>
                 </div>
                 <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
@@ -1764,7 +1811,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                         </span>
                       </div>
                       <p className="text-xs text-slate-500 truncate">
-                        Negotiate item specs &amp; shop rate for #{activeChatDeal.id}
+                        Negotiate item specs &amp; shop rate for {activeChatDeal.itemFullTitle}
                       </p>
                     </div>
                   </div>
@@ -1818,7 +1865,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                                 type="button"
                                 onClick={() =>
                                   setPreviewImageModal({
-                                    title: 'Buyer Shared Image',
+                                    title: isRider ? 'Rider Shared Image' : 'Buyer Shared Image',
                                     fileName: msg.attachment!.name,
                                     dataUrl: msg.attachment!.dataUrl,
                                   })
@@ -1849,6 +1896,12 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                 {/* Message Composer */}
                 {chatError && <p role="alert" className="px-5 py-2 text-xs font-semibold text-rose-700 bg-rose-50 border-t border-rose-100">{chatError}</p>}
                 <div className="p-4 bg-white border-t border-slate-100 space-y-2.5">
+                  {chatAttachmentDraft && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900">
+                      <span className="flex min-w-0 items-center gap-2 truncate"><ImageIcon className="size-4 shrink-0 text-emerald-700" />Attached: {chatAttachmentDraft.name}</span>
+                      <button type="button" onClick={() => setChatAttachmentDraft(null)} className="shrink-0 cursor-pointer text-rose-700">Remove</button>
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center gap-1.5">
                     {[
                       'Item verified available in Lahore market',
@@ -1870,9 +1923,20 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                     onSubmit={handleSendChatMessage}
                     className="flex items-center gap-2 bg-slate-50/80 border border-slate-200/90 focus-within:bg-white focus-within:border-emerald-600 focus-within:ring-4 focus-within:ring-emerald-500/10 rounded-2xl p-1.5 transition-all"
                   >
+                    <input ref={chatFileInputRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={handleChatImageSelect} className="hidden" />
+                    <button
+                      type="button"
+                      disabled={sendingChat || readingChatAttachment}
+                      onClick={() => chatFileInputRef.current?.click()}
+                      aria-label="Attach photo in chat"
+                      title="Attach photo"
+                      className="shrink-0 rounded-xl border border-slate-200/80 bg-white p-2.5 text-slate-600 transition-colors hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-60"
+                    >
+                      {readingChatAttachment ? <RefreshCw className="size-4 animate-spin" /> : <ImageIcon className="size-4" />}
+                    </button>
                     <input
                       type="text"
-                      disabled={sendingChat}
+                      disabled={sendingChat || readingChatAttachment}
                       value={chatInput}
                       onChange={(e) => setChatInput(e.target.value)}
                       placeholder="Message your buyer…"
@@ -1881,7 +1945,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                     />
                     <button
                       type="submit"
-                      disabled={sendingChat}
+                      disabled={sendingChat || readingChatAttachment || (!chatInput.trim() && !chatAttachmentDraft)}
                       className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
                     >
                       <Send className="w-3.5 h-3.5" />
@@ -2121,10 +2185,14 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   <Receipt className="w-7 h-7 text-emerald-600" />
                 </div>
                 <div className="font-display text-lg font-bold text-slate-900">
-                  No Escrow Orders Pending Dispatch
+                  {handedOverOrders.length > 0
+                    ? 'PakWay House handover complete'
+                    : 'No Escrow Orders Pending Dispatch'}
                 </div>
                 <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto leading-relaxed">
-                  Once an Admin-approved customer order is funded in escrow, it will appear here for purchase and submission to PakWay House.
+                  {handedOverOrders.length > 0
+                    ? 'Your rider work is complete for the handed-over parcel. You are available to claim a new order from City Orders. The customer can track the parcel, contact NexGen, and close their order after confirming receipt.'
+                    : 'Once an Admin-approved customer order is funded in escrow, it will appear here for purchase and submission to PakWay House.'}
                 </p>
               </div>
             ) : (
@@ -2132,16 +2200,15 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
                   <div>
                     <span className="font-mono text-xs font-semibold text-emerald-700">
-                      Active Order · #{activeOrderObj.id}
+                      Active Order · {orderCustomerName(activeOrderObj)}
                     </span>
                     <h2 className="font-display text-xl font-bold text-slate-900 mt-0.5">
                       {activeOrderObj.title}
                     </h2>
                     <p className="text-xs text-slate-500 mt-1">
-                      Buyer:{' '}
+                      Destination:{' '}
                       <span className="font-semibold text-slate-800">
-                        {activeOrderObj.buyerName || 'Customer'} (
-                        {activeOrderObj.buyerCountry || 'Overseas'})
+                        {activeOrderObj.buyerCountry || 'Overseas'}
                       </span>{' '}
                       · Market: <span className="font-semibold text-slate-800">{activeOrderObj.targetMarket}</span>
                     </p>
@@ -2160,14 +2227,14 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
         )}
 
         {/* =============================================================== */}
-        {/* PAGE 4: 'earnings-kyc' (RIDER LEDGER & KYC DOCS PAGE) */}
+        {/* PAGE 4: 'earnings-kyc' (RIDER EARNINGS & WITHDRAWALS) */}
         {/* =============================================================== */}
         {subPage === 'earnings-kyc' && (
           <motion.section
             key="rider-page-earnings-kyc"
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            aria-label="Rider Earnings Ledger and Verified KYC Profile Page"
+            aria-label="Rider Earnings and Withdrawals Page"
             className="space-y-6"
           >
             {/* Clean Breadcrumb Bar */}
@@ -2182,170 +2249,218 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               </button>
 
               <span className="px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200/80 text-xs font-semibold text-emerald-800">
-                Step 4 · {displayCityName} Earnings Ledger &amp; KYC
+                Step 4 · {displayCityName} Earnings &amp; Withdrawals
               </span>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-3">
-              {[
-                ['Completed service fees', earnedCents],
-                ['Available to withdraw', availableCents],
-                ['Requested after fees', requestedNetCents],
-              ].map(([label, cents]) => (
-                <div key={label} className="rounded-2xl border border-slate-200 bg-white p-5">
-                  <p className="text-sm text-slate-600">{label}</p>
-                  <p className="mt-2 text-2xl font-bold tabular-nums">${(Number(cents) / 100).toFixed(2)}</p>
+            <section className="rounded-3xl border border-slate-200/90 bg-gradient-to-br from-white via-white to-emerald-50/60 p-5 sm:p-7 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.07)] space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                    <Wallet className="h-4 w-4" /> Rider balance
+                  </div>
+                  <h2 className="mt-1 font-display text-xl sm:text-2xl font-extrabold text-slate-900">Earnings &amp; withdrawals</h2>
+                  <p className="mt-1 max-w-2xl text-sm text-slate-600">Your service fee is earned when the parcel is submitted to PakWay House. Each request deducts a 5% withdrawal fee and appears in the Admin Rider Amount Ledger for payout processing.</p>
                 </div>
-              ))}
-            </div>
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
-              <h2 className="text-lg font-bold">Withdraw earnings</h2>
-              <p className="text-sm text-slate-600">Withdraw the service fee for a delivered order. A 5% withdrawal charge applies.</p>
-              {eligibleOrders.length === 0 && <p className="text-sm">No completed earnings available.</p>}
-              {eligibleOrders.map((order) => {
-                const gross = Math.round(order.riderServiceFeeUSD! * 100);
-                const fee = Math.round(gross / 20);
-                return <div key={order.id} className="flex flex-wrap items-center justify-between gap-3 border-t py-3">
-                  <div><strong>#{order.id}</strong><p className="text-sm text-slate-600">Gross ${(gross / 100).toFixed(2)} · Fee ${(fee / 100).toFixed(2)}</p></div>
-                  <button disabled={Boolean(withdrawing)} className="rounded-xl bg-emerald-800 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
-                    onClick={async () => {
-                      setWithdrawing(order.id);
-                      try {
-                        await requestOrderWithdrawal(order);
-                        triggerToast('Withdrawal requested.');
-                      } catch {
-                        triggerToast('Withdrawal could not be confirmed. Refresh your ledger before retrying.');
-                      } finally { setWithdrawing(null); }
-                    }}>Request payout ${((gross - fee) / 100).toFixed(2)}</button>
-                </div>;
-              })}
-            </section>
-            {/* Clean Rider Payout Ledger Table */}
-            <div className="rounded-3xl bg-white border border-slate-200/85 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.07)] overflow-hidden">
-              <div className="p-6 sm:p-7 border-b border-slate-100">
-                <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">
-                  My {displayCityName} Rider Payout Ledger
-                </h2>
-                <p className="text-xs text-slate-500 mt-1">
-                  Admin pays the vendor for the product. Rider service fees are Regular $
-                  {riderFeeConfig.regularPerOrderFeeUSD.toFixed(2)} / Extra Full Day $
-                  {riderFeeConfig.extraFullDayFeeUSD.toFixed(2)}.
-                </p>
+                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">5% withdrawal fee</span>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                  <thead>
-                    <tr className="bg-slate-50/80 border-b border-slate-200/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                      <th className="py-3.5 px-6">Order &amp; Bazaar</th>
-                      <th className="py-3.5 px-3">Product Price</th>
-                      <th className="py-3.5 px-3">Rider Fee</th>
-                      <th className="py-3.5 px-3">Your Payout</th>
-                      <th className="py-3.5 px-3">PakWay 5% Fee</th>
-                      <th className="py-3.5 px-6 text-right">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 font-mono">
-                    {riderLedgerRecords.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={6}
-                          className="py-10 text-center font-sans text-xs text-slate-500"
-                        >
-                          No completed or active rider ledger orders yet.
-                        </td>
-                      </tr>
-                    ) : (
-                      riderLedgerRecords.map((rec) => (
-                        <tr key={rec.id} className="hover:bg-slate-50/60 transition-colors">
-                          <td className="py-4 px-6 font-sans">
-                            <div className="font-bold text-slate-900">
-                              #{rec.id} · {rec.itemTitle}
-                            </div>
-                            <div className="text-xs text-slate-500 mt-0.5">
-                              {rec.market} · {rec.buyer}
-                            </div>
-                          </td>
-                          <td className="py-4 px-3 font-semibold text-slate-800 tabular-nums">
-                            ${rec.productAmountUSD.toFixed(2)}
-                          </td>
-                          <td className="py-4 px-3 font-semibold text-emerald-700 tabular-nums">
-                            +${rec.riderFeeUSD.toFixed(2)}
-                          </td>
-                          <td className="py-4 px-3 font-bold text-slate-900 tabular-nums">
-                            ${rec.riderTotalUSD.toFixed(2)}
-                          </td>
-                          <td className="py-4 px-3 text-slate-500 tabular-nums">
-                            ${rec.pakway5FeeUSD.toFixed(2)}
-                          </td>
-                          <td className="py-4 px-6 text-right font-sans">
-                            <span className="inline-flex items-center px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200/80 text-[11px] font-semibold text-emerald-800">
-                              {rec.status}
-                            </span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {[
+                  { label: 'Total earned', cents: earnedCents, note: 'Completed Rider work' },
+                  { label: 'Available to withdraw', cents: availableCents, note: 'Before withdrawal fee' },
+                  { label: '5% fee', cents: withdrawalFeeCents, note: 'On available earnings' },
+                  { label: 'Net available', cents: availableNetCents, note: 'After the 5% fee' },
+                  { label: 'Pending payout', cents: pendingNetCents, note: 'Waiting for Admin to pay' },
+                  { label: 'Paid out', cents: paidNetCents, note: 'Admin marked as paid' },
+                ].map((item, index) => (
+                  <div key={item.label} className={`rounded-2xl border p-4 sm:p-5 ${index === 1 ? 'border-emerald-300 bg-emerald-50/80' : 'border-slate-200 bg-white'}`}>
+                    <p className="text-xs font-semibold text-slate-500">{item.label}</p>
+                    <p className="mt-2 font-mono text-2xl font-extrabold tabular-nums text-slate-900">${(item.cents / 100).toFixed(2)}</p>
+                    <p className="mt-1 text-xs text-slate-500">{item.note}</p>
+                  </div>
+                ))}
               </div>
+            </section>
+
+            <section className="rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-7 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.07)] space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">Payout account</h2>
+                  <p className="mt-1 text-sm text-slate-600">Add the account where PakWay Admin should send your payout. These details are private to you and Admin.</p>
+                </div>
+                <span className={`rounded-full border px-3 py-1 text-xs font-semibold ${savedPayoutAccount ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+                  {savedPayoutAccount ? 'Account saved' : 'Account required'}
+                </span>
+              </div>
+              <form onSubmit={(event) => void handleSavePayoutAccount(event)} className="grid gap-4 md:grid-cols-2">
+                <label className="space-y-1.5 text-xs font-semibold text-slate-700">
+                  Bank name
+                  <input aria-label="Bank name" className={kycInputClass} maxLength={100} value={payoutAccountDraft.bankName || ''} onChange={(event) => setPayoutAccountDraft((old) => ({ ...old, bankName: event.target.value }))} placeholder="Enter your bank name" />
+                </label>
+                <label className="space-y-1.5 text-xs font-semibold text-slate-700">
+                  Account holder name
+                  <input aria-label="Account holder name" className={kycInputClass} maxLength={120} value={payoutAccountDraft.accountTitle} onChange={(event) => setPayoutAccountDraft((old) => ({ ...old, accountTitle: event.target.value }))} placeholder="Name shown on payout account" />
+                </label>
+                <label className="space-y-1.5 text-xs font-semibold text-slate-700">
+                  IBAN / account number
+                  <input aria-label="IBAN or account number" className={kycInputClass} maxLength={64} value={payoutAccountDraft.accountNumber} onChange={(event) => setPayoutAccountDraft((old) => ({ ...old, accountNumber: event.target.value }))} placeholder="PK00 XXXX 0000 0000 0000 0000" />
+                </label>
+                {payoutAccountError && <p role="alert" className="md:col-span-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{payoutAccountError}</p>}
+                <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs text-slate-500">You can update these details before submitting a payout request.</p>
+                  <button type="submit" disabled={savingPayoutAccount} className="rounded-xl bg-slate-900 px-5 py-3 text-sm font-bold text-white hover:bg-slate-800 disabled:cursor-wait disabled:opacity-60">
+                    {savingPayoutAccount ? 'Saving account…' : savedPayoutAccount ? 'Update payout account' : 'Save payout account'}
+                  </button>
+                </div>
+              </form>
+            </section>
+
+            <section className="rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-7 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.07)] space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-2 border-b border-slate-100 pb-4">
+                <div>
+                  <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">Ready to withdraw</h2>
+                  <p className="mt-1 text-sm text-slate-600">Choose an earned order. The amount shown on the button is your payout after the 5% fee.</p>
+                </div>
+                <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{eligibleOrders.length} available</span>
+              </div>
+              {eligibleOrders.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 px-5 py-8 text-center">
+                  <p className="font-semibold text-slate-800">No earnings ready to withdraw yet</p>
+                  <p className="mt-1 text-sm text-slate-500">Earnings become available after you hand over a parcel to PakWay House.</p>
+                </div>
+              ) : (
+                <div className="grid gap-3 xl:grid-cols-2">
+                  {eligibleOrders.map((order) => {
+                    const gross = serviceCents(order);
+                    const fee = Math.round(gross / 20);
+                    const net = gross - fee;
+                    return (
+                      <article key={order.id} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-emerald-700">{orderCustomerName(order)} · {order.targetMarket}</p>
+                            <h3 className="mt-1 break-words font-bold text-slate-900">{order.title}</h3>
+                            <p className="mt-1 text-xs text-slate-500">PakWay House handover complete</p>
+                          </div>
+                          <span className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-800">Available</span>
+                        </div>
+                        <div className="my-4 grid grid-cols-3 gap-2 rounded-xl bg-white p-3 text-xs">
+                          <div><p className="text-slate-500">Earned</p><p className="mt-1 font-mono font-bold text-slate-900">${(gross / 100).toFixed(2)}</p></div>
+                          <div><p className="text-slate-500">5% fee</p><p className="mt-1 font-mono font-bold text-rose-700">−${(fee / 100).toFixed(2)}</p></div>
+                          <div><p className="text-slate-500">You receive</p><p className="mt-1 font-mono font-bold text-emerald-800">${(net / 100).toFixed(2)}</p></div>
+                        </div>
+                        <button type="button" disabled={Boolean(withdrawing) || !savedPayoutAccount} className="w-full rounded-xl bg-emerald-800 px-4 py-3 text-sm font-bold text-white transition hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-60"
+                          onClick={async () => {
+                            setWithdrawing(order.id);
+                            try {
+                              await requestOrderWithdrawal(order);
+                              triggerToast('Payout request saved. It is now in your withdrawal history.');
+                            } catch {
+                              triggerToast('Payout request could not be saved. Refresh your earnings and try again.');
+                            } finally { setWithdrawing(null); }
+                          }}>
+                          {withdrawing === order.id ? 'Submitting request…' : !savedPayoutAccount ? 'Save payout account first' : `Request payout · $${(net / 100).toFixed(2)}`}
+                        </button>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            <section className="rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-7 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.07)] space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-2 border-b border-slate-100 pb-4">
+                <div>
+                  <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">Withdrawal history</h2>
+                  <p className="mt-1 text-sm text-slate-600">Payout requests are recorded per order and cannot be submitted twice.</p>
+                </div>
+                <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{withdrawalHistory.length} requests</span>
+              </div>
+              {withdrawalHistory.length === 0 ? (
+                <p className="rounded-2xl bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">Your payout requests will appear here.</p>
+              ) : withdrawalHistory.map((order) => (
+                <div key={order.id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
+                  <div className="min-w-0">
+                    <p className="break-words font-semibold text-slate-900">{orderCustomerName(order)} · {order.title}</p>
+                    <p className="mt-1 text-xs text-slate-600">Earned ${(order.withdrawal!.grossCents / 100).toFixed(2)} · fee ${(order.withdrawal!.feeCents / 100).toFixed(2)}</p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <strong className="font-mono text-emerald-800">${(order.withdrawal!.netCents / 100).toFixed(2)}</strong>
+                    <span className={`rounded-full border bg-white px-3 py-1 text-xs font-semibold ${order.withdrawal!.status === 'Paid' ? 'border-emerald-300 text-emerald-800' : 'border-amber-300 text-amber-800'}`}>{order.withdrawal!.status}</span>
+                  </div>
+                </div>
+              ))}
+            </section>
+
+            <section className="rounded-3xl bg-white border border-slate-200/85 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.07)] overflow-hidden">
+              <div className="p-5 sm:p-7 border-b border-slate-100">
+                <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">Completed order history</h2>
+                <p className="mt-1 text-sm text-slate-500">Rider earnings are the service fee. Product cost is paid separately to the vendor.</p>
+              </div>
+              <div className="space-y-3 p-4 sm:p-6">
+                {completedRiderOrders.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center text-sm text-slate-500">Completed Rider orders will appear here after PakWay House handover.</div>
+                ) : completedRiderOrders.map((order) => (
+                  <article key={order.id} className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center sm:p-5">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-emerald-700">{orderCustomerName(order)} · {order.targetMarket}</p>
+                      <h3 className="mt-1 break-words font-bold text-slate-900">{order.title}</h3>
+                      <p className="mt-1 text-xs text-slate-500">{order.status}</p>
+                    </div>
+                    <div className="sm:text-right"><p className="text-xs text-slate-500">Your service fee</p><p className="mt-1 font-mono font-bold text-slate-900">${(serviceCents(order) / 100).toFixed(2)}</p></div>
+                    <span className={`w-fit rounded-full border px-3 py-1 text-xs font-semibold ${order.withdrawal?.status === 'Paid' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : order.withdrawal ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
+                      {order.withdrawal ? `Payout ${order.withdrawal.status}` : 'Ready to withdraw'}
+                    </span>
+                  </article>
+                ))}
+              </div>
+            </section>
+
+          </motion.section>
+        )}
+
+        {subPage === 'profile-kyc' && (
+          <motion.section
+            key="rider-page-profile-kyc"
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            aria-label="Rider Profile and KYC Page"
+            className="space-y-6"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <button type="button" onClick={() => navigateToRiderPage('city-orders')} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50">
+                <ArrowLeft className="h-3.5 w-3.5 text-emerald-600" /> Back to {displayCityName} Orders
+              </button>
+              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">Step 5 · Rider Profile &amp; KYC</span>
             </div>
 
             {renderRiderKycFormCard(true)}
-            {/* Verified KYC Documents Summary */}
-            <div className="rounded-3xl bg-white border border-slate-200/85 p-6 sm:p-7 shadow-2xs space-y-5">
+            <div className="rounded-3xl border border-slate-200/85 bg-white p-6 shadow-2xs sm:p-7">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
                 <div>
-                  <h2 className="font-display text-lg font-bold text-slate-900">
-                    Verified KYC Documents ({riderDisplayName})
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Approved by PakWay Admin for {displayCityName} Hub local sourcing &amp; fulfillment
-                  </p>
+                  <h2 className="font-display text-lg font-bold text-slate-900">Verified KYC Documents ({riderDisplayName})</h2>
+                  <p className="mt-0.5 text-xs text-slate-500">PakWay identity verification for {displayCityName} Hub</p>
                 </div>
-                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200/80 text-xs font-semibold text-emerald-800">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>{rider.kycStatus}</span>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" /> {rider.kycStatus}
                 </span>
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
-                <div className="rounded-2xl bg-slate-50/80 border border-slate-200/80 p-4 space-y-1">
-                  <div className="text-[11px] font-semibold text-slate-500 uppercase">
-                    NADRA Smart CNIC (Front)
-                  </div>
-                  <div className="font-mono font-bold text-slate-900 truncate">
-                    {rider.cnicFrontUrl || 'Not uploaded yet'}
-                  </div>
-                  <div className="text-slate-500">
-                    {rider.cnicNumber ? `CNIC: ${rider.cnicNumber}` : 'CNIC Recorded'}
-                  </div>
+              <div className="mt-5 grid grid-cols-1 gap-4 text-xs sm:grid-cols-3">
+                <div className="space-y-1 rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4">
+                  <div className="text-[11px] font-semibold uppercase text-slate-500">NADRA Smart CNIC (Front)</div>
+                  <div className="truncate font-mono font-bold text-slate-900">{rider.cnicFrontUrl || 'Not uploaded yet'}</div>
+                  <div className="text-slate-500">{rider.cnicNumber ? `CNIC: ${rider.cnicNumber}` : 'CNIC Recorded'}</div>
                 </div>
-
-                <div className="rounded-2xl bg-slate-50/80 border border-slate-200/80 p-4 space-y-1">
-                  <div className="text-[11px] font-semibold text-slate-500 uppercase">
-                    NADRA Smart CNIC (Back)
-                  </div>
-                  <div className="font-mono font-bold text-slate-900 truncate">
-                    {rider.cnicBackUrl || 'Not uploaded yet'}
-                  </div>
-                  <div className="text-slate-500 truncate">
-                    {rider.homeAddress || `Hub: ${displayCityName}`}
-                  </div>
+                <div className="space-y-1 rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4">
+                  <div className="text-[11px] font-semibold uppercase text-slate-500">NADRA Smart CNIC (Back)</div>
+                  <div className="truncate font-mono font-bold text-slate-900">{rider.cnicBackUrl || 'Not uploaded yet'}</div>
+                  <div className="truncate text-slate-500">{rider.homeAddress || `Hub: ${displayCityName}`}</div>
                 </div>
-
-                <div className="rounded-2xl bg-slate-50/80 border border-slate-200/80 p-4 space-y-1">
-                  <div className="text-[11px] font-semibold text-slate-500 uppercase">
-                    Driving License
-                  </div>
-                  <div className="font-mono font-bold text-slate-900 truncate">
-                    {rider.licenseUrl || 'Not uploaded yet'}
-                  </div>
-                  <div className="text-slate-500">
-                    {rider.vehicleModel
-                      ? `${rider.vehicleModel}${rider.registrationPlate ? ` (${rider.registrationPlate})` : ''}`
-                      : `Vehicle: ${rider.vehicleType}`}
-                  </div>
+                <div className="space-y-1 rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4">
+                  <div className="text-[11px] font-semibold uppercase text-slate-500">Driving License</div>
+                  <div className="truncate font-mono font-bold text-slate-900">{rider.licenseUrl || 'Not uploaded yet'}</div>
+                  <div className="text-slate-500">{rider.vehicleModel ? `${rider.vehicleModel}${rider.registrationPlate ? ` (${rider.registrationPlate})` : ''}` : `Vehicle: ${rider.vehicleType}`}</div>
                 </div>
               </div>
             </div>
@@ -2376,8 +2491,8 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               {/* Modal Top Header */}
               <div className="px-6 py-4 bg-gradient-to-r from-emerald-950 via-emerald-900 to-teal-900 text-white flex items-center justify-between gap-4 shrink-0">
                 <div className="flex items-center gap-3 min-w-0">
-                  <span className="px-3 py-1 rounded-xl bg-emerald-500/20 border border-emerald-400/40 font-mono text-xs font-extrabold text-emerald-200 shrink-0">
-                    #{inspectedRiderOrder.id}
+                  <span title={orderCustomerName(inspectedRiderOrder)} className="px-3 py-1 rounded-xl bg-emerald-500/20 border border-emerald-400/40 font-mono text-xs font-extrabold text-emerald-200 shrink-0 max-w-[45%] truncate">
+                    {orderCustomerName(inspectedRiderOrder)}
                   </span>
                   <div className="min-w-0">
                     <div className="text-[10px] font-extrabold uppercase tracking-widest text-emerald-300">
@@ -2408,30 +2523,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               {/* Modal Scrollable Body */}
               <div className="p-5 sm:p-6 overflow-y-auto flex-1 space-y-5 bg-slate-100/75">
                 {(() => {
-                  const productList: SourcingProductItem[] =
-                    inspectedRiderOrder.items &&
-                    inspectedRiderOrder.items.length > 0
-                      ? inspectedRiderOrder.items
-                      : [
-                          {
-                            id: `${inspectedRiderOrder.id}-item-1`,
-                            productType:
-                              inspectedRiderOrder.title.match(
-                                /\(([^)]+)\)$/
-                              )?.[1] || 'Custom Sourcing Item',
-                            title:
-                              inspectedRiderOrder.title.split('(')[0].trim() ||
-                              inspectedRiderOrder.title,
-                            details: inspectedRiderOrder.description,
-                            targetMarket:
-                              inspectedRiderOrder.targetMarket || 'Lahore',
-                            quantity: inspectedRiderOrder.quantity || 1,
-                            priceKnown: Boolean(inspectedRiderOrder.priceKnown),
-                            estimatedPriceUSD:
-                              inspectedRiderOrder.estimatedPriceUSD,
-                            sourceImage: inspectedRiderOrder.sourceImage,
-                          },
-                        ];
+                  const productList = getSourceRequestItems(inspectedRiderOrder);
 
                   const modalAutoTier = resolveOrderAutomaticRiderTier(
                     inspectedRiderOrder,
@@ -2491,8 +2583,8 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                                     </span>
                                   </div>
                                   <span className="px-2.5 py-0.5 rounded-lg bg-white border border-slate-200 font-mono text-[11px] font-bold text-slate-700 whitespace-nowrap">
-                                    {item.priceKnown && item.estimatedPriceUSD
-                                      ? `Customer Price Idea: $${item.estimatedPriceUSD} USD`
+                                    {item.priceKnown && typeof item.estimatedPriceUSD === 'number'
+                                      ? `Customer Price Idea: $${formatSourceRequestPrice(item.estimatedPriceUSD)} USD`
                                       : 'Price Open · Rider Sets Product Price Final'}
                                   </span>
                                 </div>
@@ -2633,7 +2725,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                                 Customer Name
                               </div>
                               <div className="text-xs sm:text-sm font-extrabold text-slate-900 mt-0.5">
-                                {inspectedRiderOrder.buyerName || 'Customer'}
+                                {orderCustomerName(inspectedRiderOrder)}
                               </div>
                             </div>
 

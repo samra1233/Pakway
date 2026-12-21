@@ -30,6 +30,7 @@ export type OrderStatus =
   | 'Deal Locked - Awaiting Bank Deposit'
   | 'Payment SS Uploaded - Pending Admin Verification'
   | 'Payment Verified - Proceed with Purchase & Dispatch'
+  | 'Vendor Receipt Uploaded'
   | 'Vendor Details Sent to Admin'
   | 'Product Funds Confirmed'
   | 'Purchased - Awaiting PakWay House Handover'
@@ -101,8 +102,43 @@ export interface RiderServiceFeeConfig {
   updatedAt?: string;
 }
 
+export type RiderPayoutMethod = 'bank';
+
+export interface RiderPayoutAccount {
+  method: RiderPayoutMethod;
+  accountTitle: string;
+  accountNumber: string;
+  bankName?: string;
+}
+
+export interface RiderWithdrawalRequest {
+  id: string;
+  orderId: string;
+  riderUid: string;
+  riderName: string;
+  buyerName: string;
+  title: string;
+  targetMarket: string;
+  payoutAccount: RiderPayoutAccount;
+  grossCents: number;
+  feeCents: number;
+  netCents: number;
+  status: 'Requested' | 'Paid';
+  requestedAt?: unknown;
+  paidAt?: unknown;
+  paidBy?: string;
+}
+
 export interface SourcingOrder {
-  withdrawal?: { grossCents: number; feeCents: number; netCents: number; status: 'Requested' };
+  withdrawal?: {
+    grossCents: number;
+    feeCents: number;
+    netCents: number;
+    status: 'Requested' | 'Paid';
+    requestedAt?: unknown;
+    paidAt?: unknown;
+    paidBy?: string;
+  };
   id: string;
   title: string;
   description: string;
@@ -151,6 +187,7 @@ export interface SourcingOrder {
   quote?: OrderQuote;
   depositSlip?: UploadedDoc;
   purchaseReceipt?: UploadedDoc;
+  vendorReceipt?: UploadedDoc;
   trackingNumber?: string;
   dispatchedAt?: string;
   pakwaySubmittedAt?: unknown;
@@ -180,10 +217,15 @@ export interface RiderProfile {
   homeAddress?: string;
   kycStatus: 'KYC Verified' | 'Pending Verification' | 'Rejected';
   cnicFrontUrl?: string;
+  cnicFrontDataUrl?: string;
   cnicBackUrl?: string;
+  cnicBackDataUrl?: string;
   licenseUrl?: string;
+  licenseDataUrl?: string;
+  payoutAccount?: RiderPayoutAccount;
   nadraVerifiedDate?: string;
   profileCompleted?: boolean;
+  isDeleted?: boolean;
 }
 
 export interface CustomerProfile {
@@ -201,7 +243,9 @@ export interface CustomerProfile {
   idDocumentName?: string;
   idDocumentUrl?: string;
   profileCompleted?: boolean;
-  verificationStatus: 'Verified Buyer' | 'Pending Admin Verification' | 'Rejected by Admin';
+  isBlocked?: boolean;
+  isDeleted?: boolean;
+  verificationStatus: 'Verified Buyer' | 'Pending Admin Verification' | 'Rejected by Admin' | 'Blocked by Admin' | 'Deleted by Admin';
 }
 
 export interface AdminManagedUserProfile {
@@ -219,6 +263,8 @@ export interface AdminManagedUserProfile {
   shippingAddress?: string;
   verificationStatus: string;
   profileCompleted?: boolean;
+  isBlocked?: boolean;
+  isDeleted?: boolean;
   sessionStatus?: 'online' | 'offline';
   activePortal?: 'buyer' | 'rider' | 'admin';
   idDocumentName?: string;
@@ -229,8 +275,12 @@ export interface AdminManagedUserProfile {
   cnicNumber?: string;
   homeAddress?: string;
   cnicFrontName?: string;
+  cnicFrontDataUrl?: string;
   cnicBackName?: string;
+  cnicBackDataUrl?: string;
   licenseName?: string;
+  licenseDataUrl?: string;
+  payoutAccount?: RiderPayoutAccount;
 }
 
 export interface BuyerSignupData {
@@ -253,7 +303,7 @@ export interface RiderSignupData {
   phone: string;
   password: string;
   confirmPassword: string;
-  city: string;
+  homeAddress: string;
   vehicleType: 'motorcycle' | 'car' | 'van';
   cnicFront: UploadedDoc | null;
   cnicBack: UploadedDoc | null;
