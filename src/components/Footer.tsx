@@ -24,40 +24,41 @@ export const Footer: React.FC<FooterProps> = ({ onNavigateToAuth, onNavigateHome
     }, 1800);
   };
   return (
-    <footer className="glass-navbar border-t border-white/80 py-14 mt-10">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-10 pb-10 border-b border-slate-200/60">
-          
-          {/* Brand Col with Official Logo */}
-          <div className="space-y-3 md:col-span-1">
+    <footer className="relative pt-6 pb-10 px-4 sm:px-6 lg:px-8">
+      <div className="max-w-7xl mx-auto liquid-glass-panel rounded-[2rem] px-6 sm:px-10 lg:px-12 pt-10 sm:pt-12 pb-7 sm:pb-8">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-9 lg:gap-8 pb-9 border-b border-emerald-900/10">
+          {/* Brand Column (4 cols) — preserves 7-tap Admin shortcut */}
+          <div className="sm:col-span-2 lg:col-span-4 space-y-4">
             <button
+              type="button"
               onClick={handleLogoClick}
-              className="flex items-center text-left focus:outline-none cursor-pointer"
+              className="inline-flex items-center text-left focus:outline-none cursor-pointer"
+              aria-label="PakWay Home"
             >
               <PakWayLogo size="md" />
             </button>
-            <p className="text-xs text-slate-600 leading-relaxed">
+            <p className="text-[13px] text-slate-600 leading-relaxed max-w-xs">
               Connecting overseas buyers in the UK, USA, Canada, and UAE with verified personal shoppers across Pakistan.
             </p>
-            <div className="text-xs text-emerald-700 font-semibold flex items-center gap-1.5 pt-1">
-              <Plane className="w-3.5 h-3.5" />
-              <span>International Delivery by NexGen Worldwide Logistic Services</span>
+            <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-700 pt-0.5">
+              <Plane className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>Delivered by NexGen Worldwide Logistic Services</span>
             </div>
           </div>
 
-          {/* Overseas Buyers */}
-          <div className="space-y-3">
-            <h4 className="text-xs font-bold text-slate-900">
+          {/* For Overseas Buyers (3 cols) */}
+          <div className="lg:col-span-3 space-y-3.5">
+            <h4 className="font-display text-sm font-bold text-slate-900 tracking-tight">
               For Overseas Buyers
             </h4>
-            <ul className="space-y-2 text-xs text-slate-600">
+            <ul className="space-y-2.5 text-[13px] font-medium text-slate-600">
               <li>
                 <button
+                  type="button"
                   onClick={() => onNavigateToAuth('signup', 'buyer')}
-                  className="hover:text-emerald-700 transition-colors cursor-pointer"
+                  className="hover:text-emerald-700 transition-colors cursor-pointer text-left"
                 >
-                  Create Overseas Buyer Account
+                  Create Buyer Account
                 </button>
               </li>
               <li>
@@ -72,73 +73,82 @@ export const Footer: React.FC<FooterProps> = ({ onNavigateToAuth, onNavigateHome
               </li>
               <li>
                 <a href="#trust" className="hover:text-emerald-700 transition-colors">
-                  PakWay Payment Protection
+                  Payment Protection
                 </a>
               </li>
             </ul>
           </div>
 
-          {/* Pakistan Shoppers */}
-          <div className="space-y-3">
-            <h4 className="text-xs font-bold text-slate-900">
+          {/* For Pakistan Shoppers (3 cols) */}
+          <div className="lg:col-span-3 space-y-3.5">
+            <h4 className="font-display text-sm font-bold text-slate-900 tracking-tight">
               For Pakistan Shoppers
             </h4>
-            <ul className="space-y-2 text-xs text-slate-600">
+            <ul className="space-y-2.5 text-[13px] font-medium text-slate-600">
               <li>
                 <button
+                  type="button"
                   onClick={() => onNavigateToAuth('signup', 'rider')}
-                  className="hover:text-emerald-700 transition-colors cursor-pointer"
+                  className="hover:text-emerald-700 transition-colors cursor-pointer text-left"
                 >
                   Join as Local Shopper / Rider
                 </button>
               </li>
               <li>
                 <button
+                  type="button"
                   onClick={() => onNavigateToAuth('login', 'rider')}
-                  className="hover:text-emerald-700 transition-colors cursor-pointer"
+                  className="hover:text-emerald-700 transition-colors cursor-pointer text-left"
                 >
                   Rider Portal Login
                 </button>
               </li>
               <li>
                 <a href="#trust" className="hover:text-emerald-700 transition-colors">
-                  NexGen Worldwide Logistic Services Handover Guidelines
+                  NexGen Handover Guidelines
                 </a>
               </li>
             </ul>
           </div>
 
-          {/* Platform support */}
-          <div className="space-y-3">
-            <h4 className="text-xs font-bold text-slate-900">
-              Platform & Governance
+          {/* Platform & Support (2 cols) */}
+          <div className="lg:col-span-2 space-y-3.5">
+            <h4 className="font-display text-sm font-bold text-slate-900 tracking-tight">
+              Platform &amp; Help
             </h4>
-            <ul className="space-y-2 text-xs text-slate-600">
+            <ul className="space-y-2.5 text-[13px] font-medium text-slate-600">
+              <li>
+                <button
+                  type="button"
+                  onClick={() => onNavigateToAuth('login', 'buyer')}
+                  className="hover:text-emerald-700 transition-colors cursor-pointer text-left"
+                >
+                  Customer Login
+                </button>
+              </li>
               <li>
                 <a href="#faq" className="hover:text-emerald-700 transition-colors">
-                  Support & FAQ
+                  Support &amp; FAQ
                 </a>
               </li>
-              <li className="pt-1 text-[11px] text-slate-500">
-                Audited corporate escrow accounts in Pakistan.
+              <li>
+                <a href="#trust" className="hover:text-emerald-700 transition-colors">
+                  Escrow Rules
+                </a>
               </li>
             </ul>
           </div>
-
         </div>
 
-        {/* Bottom Strip */}
-        <div className="pt-6 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-500 gap-4">
-          <div>
-            &copy; {new Date().getFullYear()} PakWay. All rights reserved.
-          </div>
-          <div className="flex items-center gap-3">
-            <span>PakWay Payment Escrow</span>
-            <span>·</span>
+        {/* Clean Bottom Legal & Partner Strip */}
+        <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+          <p>&copy; {new Date().getFullYear()} PakWay. All rights reserved.</p>
+          <p className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-slate-600 font-medium">
+            <span>Audited Pakistan Escrow</span>
+            <span aria-hidden="true" className="text-emerald-600/60">·</span>
             <span>NexGen Worldwide Logistic Services</span>
-          </div>
+          </p>
         </div>
-
       </div>
     </footer>
   );
