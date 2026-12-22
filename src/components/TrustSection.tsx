@@ -17,51 +17,51 @@ interface TrustSectionProps {
 export const TrustSection: React.FC<TrustSectionProps> = ({ onNavigateToAuth }) => {
   const stepWiseRules = [
     {
-      num: 'STEP 01',
-      title: 'Customer Request & Admin Verification',
-      sub: 'Order Form & Address Sheet',
-      desc: 'The customer submits a sourcing request with product specifications, quantity, reference photo, and delivery address. Admin verifies and approves the request so it goes live for verified Lahore riders.',
+      num: '01',
+      title: 'Request & Admin Verification',
+      sub: 'Order Form & Address',
+      desc: 'Submit product specs, quantity, reference photo, and delivery address. Admin reviews and approves your request so verified Lahore riders can respond.',
       rules: [
-        'Customer submits product details without setting final price',
-        'Admin reviews & approves request into the Rider Marketplace',
+        'Submit product details with no upfront final price',
+        'Admin approves & publishes to verified riders',
       ],
-      badge: 'Admin-Verified Order Broadcast',
+      badge: 'Admin-verified order broadcast',
       icon: FileCheck2,
     },
     {
-      num: 'STEP 02',
-      title: 'Rider Chat & Final Price Lock Rule',
-      sub: 'Rider Side Finalization · Locked Price',
-      desc: 'The rider connects with the customer on 1-on-1 chat, confirms the item at the shop, and finalizes the Product Price from the Rider side. Once finalized, the price is permanently locked and cannot be edited.',
+      num: '02',
+      title: 'Rider Chat & Price Lock',
+      sub: '1-on-1 Finalization',
+      desc: 'Chat directly with your rider, confirm availability at the shop, and lock the final product price. Once locked, it cannot be changed.',
       rules: [
-        'Rider locks final product price (auto-locked against edits)',
-        'Adds fixed Admin Rider Fee + 5% PakWay Fee (with Scam Price report safety)',
+        'Rider locks final price (protected from edits)',
+        'Fixed rider fee + 5% PakWay fee with dispute safety',
       ],
-      badge: 'Price Locked on Rider Side',
+      badge: 'Price permanently locked',
       icon: Lock,
     },
     {
-      num: 'STEP 03',
-      title: 'Escrow Payment Proof & Admin Approval',
-      sub: 'PakWay Escrow & SS Upload',
-      desc: 'Once the rider locks the deal price, the customer transfers the payment to the account shown on the deposit page and uploads the Payment Screenshot (SS). Admin verifies the payment proof to unlock rider purchasing.',
+      num: '03',
+      title: 'Escrow Deposit & Approval',
+      sub: 'Payment Proof Review',
+      desc: 'Transfer the locked total to the PakWay escrow account and upload your deposit screenshot. Admin verifies the receipt to authorize purchasing.',
       rules: [
-        'Customer uploads bank transfer screenshot (SS) & reference ID',
-        'Admin verifies payment proof & authorizes rider to buy product',
+        'Upload deposit screenshot & reference number',
+        'Admin confirms funds before rider buys the item',
       ],
-      badge: 'PakWay Escrow Payment Verified',
+      badge: 'Escrow payment verified',
       icon: CreditCard,
     },
     {
-      num: 'STEP 04',
-      title: 'Company Handover Submit & Live Tracking Chat',
-      sub: 'NexGen Handover & Buyer–Rider Update Chat',
-      desc: 'After payment verification, the rider buys the product, hands it over to NexGen Worldwide Logistic Services, and clicks Submit Handover. The customer immediately gets live tracking and direct rider chat updates.',
+      num: '04',
+      title: 'Cargo Handover & Tracking',
+      sub: 'NexGen Dispatch',
+      desc: 'After approval, the rider buys your item and hands it over to NexGen Worldwide Logistic Services. Live tracking and updates unlock right away.',
       rules: [
-        'Rider buys item & clicks Submit after handing over to company',
-        'Customer unlocks live parcel tracking & 1-on-1 rider update chat',
+        'Rider submits verified parcel handover proof',
+        'Track your parcel live with direct rider updates',
       ],
-      badge: 'Handover Submitted · Live Tracking & Chat',
+      badge: 'Live tracking & rider chat',
       icon: PackageCheck,
     },
   ];
@@ -71,9 +71,9 @@ export const TrustSection: React.FC<TrustSectionProps> = ({ onNavigateToAuth }) 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         {/* Clean Minimalist Header */}
         <div className="max-w-3xl mx-auto text-center space-y-3">
-          <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.2em] text-emerald-700">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Step-Wise Platform Rules · Escrow &amp; NexGen Worldwide Logistic Services</span>
+          <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-700">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>Step-wise platform rules · Escrow &amp; NexGen Worldwide Logistic Services</span>
           </div>
           <h2
             className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-900"
@@ -81,90 +81,94 @@ export const TrustSection: React.FC<TrustSectionProps> = ({ onNavigateToAuth }) 
           >
             Zero-Risk Cross-Border Shopping
           </h2>
-          <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-            Every order follows a strict 4-step protection rule—from{' '}
+          <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-2xl mx-auto">
+            Every order follows a strict 4-step protection flow—from{' '}
             <strong className="font-semibold text-slate-900">
-              Rider-locked product pricing
+              rider-locked pricing
             </strong>{' '}
             and{' '}
             <strong className="font-semibold text-slate-900">
-              Admin payment proof verification
+              escrow receipt verification
             </strong>{' '}
             to{' '}
             <strong className="font-semibold text-slate-900">
-              company handover submission
+              company handover
             </strong>{' '}
-            with live parcel tracking and direct rider updates.
+            with live parcel tracking.
           </p>
         </div>
 
-        {/* 4 Equal-Height Step-Wise Rule Cards */}
-        <div className="mt-12 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch">
-          {stepWiseRules.map((item) => {
-            const Icon = item.icon;
-            return (
-              <div
-                key={item.num}
-                className="h-full rounded-[1.75rem] bg-white border border-slate-200/90 shadow-sm hover:shadow-md hover:-translate-y-0.5 p-6 sm:p-7 flex flex-col justify-between transition-all duration-200"
-              >
-                <div className="space-y-4">
-                  {/* Top Icon + Step Number Pill */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="w-11 h-11 rounded-2xl bg-emerald-500/10 border border-emerald-500/15 text-emerald-700 flex items-center justify-center shrink-0">
+        {/* 4 Ruler-Aligned Step Cards */}
+        <div className="relative mt-14">
+          <div
+            aria-hidden="true"
+            className="hidden lg:block absolute top-[49px] left-12 right-12 h-px bg-gradient-to-r from-emerald-500/10 via-emerald-500/35 to-emerald-500/10 pointer-events-none"
+          />
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 lg:gap-6 items-stretch relative">
+            {stepWiseRules.map((item) => {
+              const Icon = item.icon;
+              return (
+                <article
+                  key={item.num}
+                  className="group relative h-full rounded-3xl liquid-glass-card hover:-translate-y-1 p-6 flex flex-col transition-all duration-300"
+                >
+                  {/* Band 1: Icon Orb + Clean Unboxed Step Number */}
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="w-11 h-11 rounded-2xl liquid-glass-orb text-emerald-700 flex items-center justify-center shrink-0 transition-transform duration-300 group-hover:scale-105">
                       <Icon className="w-5 h-5" />
                     </div>
-                    <span className="px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200/80 font-mono text-xs font-extrabold text-emerald-800">
-                      {item.num}
+                    <span className="font-mono text-xs font-bold tracking-wider text-emerald-700/90 tabular-nums">
+                      Step {item.num}
                     </span>
                   </div>
 
-                  {/* Step Sub-Kicker & Title */}
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-emerald-700">
+                  {/* Band 2: Single-Line Kicker + Balanced Title */}
+                  <div className="mt-5 space-y-1.5 lg:min-h-[4.75rem]">
+                    <p className="text-xs font-semibold text-emerald-700 truncate">
                       {item.sub}
-                    </div>
-                    <h3 className="font-display text-lg font-extrabold text-slate-900 leading-snug">
+                    </p>
+                    <h3 className="font-display text-[1.15rem] font-extrabold text-slate-900 leading-snug tracking-tight">
                       {item.title}
                     </h3>
                   </div>
 
-                  {/* Main Step Description */}
-                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  {/* Band 3: Concise Body Copy */}
+                  <p className="mt-2.5 text-[13.5px] text-slate-600 leading-relaxed flex-1">
                     {item.desc}
                   </p>
 
-                  {/* Step-Wise Rule Checkpoints */}
-                  <div className="pt-2 space-y-2 border-t border-slate-100">
+                  {/* Band 4: Aligned Step Checkpoints */}
+                  <div className="mt-6 pt-4 border-t border-emerald-900/10 space-y-2.5 lg:min-h-[6.25rem]">
                     {item.rules.map((ruleText, idx) => (
                       <div
                         key={idx}
-                        className="flex items-start gap-2 text-xs font-medium text-slate-700 leading-snug"
+                        className="flex items-start gap-2.5 text-xs font-medium text-slate-700 leading-relaxed"
                       >
-                        <span className="w-4 h-4 rounded-full bg-emerald-500/15 text-emerald-700 font-mono text-[10px] font-extrabold flex items-center justify-center shrink-0 mt-0.5">
+                        <span className="w-5 h-5 rounded-lg bg-emerald-600/10 text-emerald-800 font-mono text-[10px] font-bold flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
                           {idx + 1}
                         </span>
                         <span>{ruleText}</span>
                       </div>
                     ))}
                   </div>
-                </div>
 
-                {/* Card Bottom Rule Badge */}
-                <div className="pt-4 mt-6 border-t border-slate-200/60 flex items-center gap-1.5 text-xs font-bold text-emerald-800">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span>{item.badge}</span>
-                </div>
-              </div>
-            );
-          })}
+                  {/* Band 5: Single-Line Outcome Footer */}
+                  <div className="pt-4 mt-4 border-t border-emerald-900/10 flex items-center gap-2 text-xs font-semibold text-emerald-800">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span className="truncate">{item.badge}</span>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
         </div>
 
-        {/* CTA Banner */}
-        <div className="mt-10 rounded-[2rem] bg-white border border-slate-200/90 shadow-md p-8 sm:p-10 flex flex-col md:flex-row md:items-center justify-between gap-6 relative overflow-hidden">
-          <div className="space-y-2 max-w-xl relative">
-            <div className="text-[11px] font-bold uppercase tracking-[0.18em] text-emerald-700">
+        {/* Aligned Liquid Glass CTA Banner */}
+        <div className="mt-10 rounded-3xl liquid-glass-panel p-7 sm:p-9 lg:p-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="space-y-2 max-w-xl">
+            <p className="text-xs font-semibold text-emerald-700">
               PakWay Payment Escrow · NexGen Worldwide Logistic Services
-            </div>
+            </p>
             <h3 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
               Ready to Source From Pakistan?
             </h3>
@@ -176,7 +180,7 @@ export const TrustSection: React.FC<TrustSectionProps> = ({ onNavigateToAuth }) 
           <button
             type="button"
             onClick={() => onNavigateToAuth('signup', 'buyer')}
-            className="relative px-6 py-3.5 text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-2xl shadow-md shadow-emerald-700/20 transition-all flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+            className="px-6 py-3.5 text-sm font-bold text-white rounded-2xl liquid-glass-btn-primary transition-all inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
           >
             <span>Get Started Now</span>
             <ArrowRight className="w-4 h-4" />
