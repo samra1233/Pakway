@@ -26,13 +26,25 @@ async function requireAdmin(req: Request) {
   if (!token) throw new ApiError(401, 'Sign in with the authorized PakWay Admin account.');
   let decoded;
   try {
-    decoded = await adminAuth.verifyIdToken(token, true);
+    decoded = await adminAuth.verifyIdToken(token);
   } catch (error) {
+    const code = typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
     const message = error instanceof Error ? error.message : String(error);
-    if (/default credentials|could not load.*credential|app\/invalid-credential/i.test(message)) {
-      throw new ApiError(503, 'Admin approval needs Firebase Admin credentials on the server. The request can only use Firestore Rules if its delivery address is already private.');
+    if (
+      code === 'auth/id-token-expired' ||
+      code === 'auth/id-token-revoked' ||
+      code === 'auth/argument-error' ||
+      code === 'auth/invalid-id-token' ||
+      /id token.*expired|malformed|invalid.*signature|decoding firebase id token failed/i.test(message)
+    ) {
+      throw new ApiError(401, 'Your Admin session expired. Sign in again.');
     }
-    throw new ApiError(401, 'Your Admin session expired. Sign in again.');
+    throw new ApiError(
+      503,
+      'Admin server verification is unavailable on this runtime; falling back to Firestore Rules verification.'
+    );
   }
   if (
     decoded.email_verified !== true ||

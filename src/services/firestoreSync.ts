@@ -25,6 +25,10 @@ import {
   resolveOrderAutomaticRiderTier,
 } from '../utils/riderDealLogic.ts';
 import {
+  orderCustomerName,
+  sanitizeSafeHttpUrl,
+} from '../utils/sourceRequestDetails.ts';
+import {
   auth,
   db,
   OperationType,
@@ -35,6 +39,7 @@ import type {
   AdminManagedUserProfile,
   AdminShopArticleItem,
   CustomerProfile,
+  PakwayHouseConfig,
   RiderProfile,
   RiderPayoutAccount,
   RiderServiceFeeConfig,
@@ -128,9 +133,14 @@ export function sanitizeOrderForCreate(order: SourcingOrder, buyerUid: string) {
     createdAt: sanitizeString(order.createdAt, 80, 'Just now'),
     buyerName: order.buyerName ? sanitizeString(order.buyerName, 120) : undefined,
     buyerCountry: order.buyerCountry ? sanitizeString(order.buyerCountry, 80) : undefined,
-    refLinkOrImage: order.refLinkOrImage ? sanitizeString(order.refLinkOrImage, 500) : undefined,
+    refLinkOrImage: order.refLinkOrImage ? sanitizeSafeHttpUrl(order.refLinkOrImage) || sanitizeString(order.refLinkOrImage, 500) : undefined,
     sourceImage: order.sourceImage,
-    items: Array.isArray(order.items) ? order.items.slice(0, 25) : undefined,
+    items: Array.isArray(order.items)
+      ? order.items.slice(0, 25).map((item) => ({
+          ...item,
+          productUrl: sanitizeSafeHttpUrl(item.productUrl),
+        }))
+      : undefined,
     priceKnown: typeof order.priceKnown === 'boolean' ? order.priceKnown : undefined,
     estimatedPriceUSD:
       typeof order.estimatedPriceUSD === 'number' ? order.estimatedPriceUSD : undefined,
@@ -472,6 +482,80 @@ export async function saveRiderFeeConfigToFirestore(
         action: 'fee_updated',
         summary: `Updated Rider Fees: $${config.regularPerOrderFeeUSD} regular / $${config.extraFullDayFeeUSD} full-day`,
         targetId: 'riderFeeConfig',
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export const DEFAULT_PAKWAY_HOUSE_CONFIG: PakwayHouseConfig = {
+  hubName: 'PakWay House, Jallo',
+  streetAddress: 'Plot 14, Canal Bank Road, Jallo More',
+  city: 'Lahore',
+  contactPhone: '0306 6003307',
+  instructions: 'Hand over parcel with buyer verification code & vendor receipt.',
+  updatedAt: 'Configured by Admin',
+};
+
+export function subscribeToPakwayHouseConfig(
+  onData: (config: PakwayHouseConfig) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'settings', 'pakwayHouseConfig'),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data() as Record<string, unknown>;
+      const hubName = sanitizeString(data.hubName, 160);
+      const streetAddress = sanitizeString(data.streetAddress, 300);
+      const city = sanitizeString(data.city, 80);
+      if (hubName && streetAddress && city) {
+        onData({
+          hubName,
+          streetAddress,
+          city,
+          contactPhone: data.contactPhone ? sanitizeString(data.contactPhone, 40) : undefined,
+          instructions: data.instructions ? sanitizeString(data.instructions, 400) : undefined,
+          updatedAt: data.updatedAt ? String(data.updatedAt) : 'Updated by Admin',
+        });
+      }
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, 'settings/pakwayHouseConfig');
+      } catch (wrapped) {
+        if (onError && wrapped instanceof Error) {
+          onError(wrapped);
+        }
+      }
+    }
+  );
+}
+
+export async function savePakwayHouseConfigToFirestore(
+  config: PakwayHouseConfig,
+  actorUser?: User | null
+): Promise<void> {
+  const path = 'settings/pakwayHouseConfig';
+  try {
+    const clean = stripUndefinedDeep({
+      hubName: sanitizeRequiredString(config.hubName, 2, 160, DEFAULT_PAKWAY_HOUSE_CONFIG.hubName),
+      streetAddress: sanitizeRequiredString(config.streetAddress, 2, 300, DEFAULT_PAKWAY_HOUSE_CONFIG.streetAddress),
+      city: sanitizeRequiredString(config.city, 2, 80, DEFAULT_PAKWAY_HOUSE_CONFIG.city),
+      contactPhone: config.contactPhone?.trim() ? sanitizeString(config.contactPhone, 40) : undefined,
+      instructions: config.instructions?.trim() ? sanitizeString(config.instructions, 400) : undefined,
+      updatedAt: sanitizeString(config.updatedAt, 80, 'Updated by Admin'),
+      serverUpdatedAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, 'settings', 'pakwayHouseConfig'), clean);
+    if (actorUser) {
+      await logActivityToFirestore({
+        user: actorUser,
+        role: 'admin',
+        action: 'pakway_address_updated',
+        summary: `Updated PakWay House handover address: ${clean.hubName} (${clean.city})`,
+        targetId: 'pakwayHouseConfig',
       });
     }
   } catch (error) {
@@ -1099,15 +1183,22 @@ export async function approveCustomerSourcingRequest(orderId: string, adminUser:
   if (!isAdminUser(adminUser)) {
     throw new Error('Sign in with the authorized PakWay Admin account to approve a request.');
   }
-  const token = await adminUser.getIdToken(true);
-  let response: Response | undefined;
+  let token = '';
   try {
-    response = await fetch(`/api/admin/orders/${encodeURIComponent(orderId)}/approve`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    token = await adminUser.getIdToken(true);
   } catch {
-    // Older hosts may not yet expose the Admin API; secure, already-private requests can still use Rules.
+    token = await adminUser.getIdToken(false).catch(() => '');
+  }
+  let response: Response | undefined;
+  if (token) {
+    try {
+      response = await fetch(`/api/admin/orders/${encodeURIComponent(orderId)}/approve`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch {
+      // Older hosts may not yet expose the Admin API; secure, already-private requests can still use Rules.
+    }
   }
   if (response?.ok) {
     const responseData = await response.json().catch(() => null) as { approved?: boolean; error?: string } | null;
@@ -1490,50 +1581,72 @@ export async function requestOrderWithdrawal(order: SourcingOrder) {
   const orderRef = doc(db, 'orders', order.id);
   const withdrawalRef = doc(db, 'riderWithdrawals', order.id);
   const privateRef = doc(db, 'users', user.uid, 'private', 'info');
-  await runTransaction(db, async (tx) => {
-    const [orderSnap, withdrawalSnap, privateSnap] = await Promise.all([
-      tx.get(orderRef), tx.get(withdrawalRef), tx.get(privateRef),
-    ]);
-    const current = orderSnap.data() as SourcingOrder | undefined;
-    const profile = privateSnap.data();
-    const account = profile?.payoutAccount as RiderPayoutAccount | undefined;
-    if (!current || current.assignedRiderUid !== user.uid) throw new Error('This order is not assigned to you.');
-    if (!['Submitted to PakWay House', 'Purchased & In Transit via GENX', 'Delivered'].includes(current.status)) {
-      throw new Error('Payout becomes available after PakWay House handover.');
-    }
-    if (withdrawalSnap.exists() || current.withdrawal) throw new Error('A payout request already exists for this order.');
-    if (!account || !account.accountTitle || !account.accountNumber || !account.bankName) {
-      throw new Error('Add your payout account details before requesting a payout.');
-    }
-    const grossCents = Math.round((current.riderServiceFeeUSD || 0) * 100);
-    if (grossCents <= 0) throw new Error('This order has no payable Rider service fee.');
-    const feeCents = Math.round(grossCents / 20);
-    const request = {
-      id: current.id,
-      orderId: current.id,
-      riderUid: user.uid,
-      riderName: current.assignedRiderName || user.displayName || 'Rider',
-      buyerName: current.buyerName || 'Customer',
-      title: current.title,
-      targetMarket: current.targetMarket,
-      payoutAccount: account,
-      grossCents,
-      feeCents,
-      netCents: grossCents - feeCents,
-      status: 'Requested' as const,
-      requestedAt: serverTimestamp(),
-      serverCreatedAt: serverTimestamp(),
-      serverUpdatedAt: serverTimestamp(),
-    };
-    tx.update(orderRef, {
-      withdrawal: {
-        grossCents, feeCents, netCents: grossCents - feeCents,
-        status: 'Requested', requestedAt: serverTimestamp(),
-      },
-      serverUpdatedAt: serverTimestamp(),
+  let activePath = `orders/${order.id}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      activePath = `orders/${order.id}`;
+      const [orderSnap, privateSnap] = await Promise.all([
+        tx.get(orderRef), tx.get(privateRef),
+      ]);
+      const current = orderSnap.data() as SourcingOrder | undefined;
+      const profile = privateSnap.data();
+      const parsedAccount = parseRiderPayoutAccount(profile?.payoutAccount);
+      const account: RiderPayoutAccount | undefined = parsedAccount
+        ? {
+            method: 'bank',
+            accountTitle: sanitizeRequiredString(parsedAccount.accountTitle, 2, 120, ''),
+            accountNumber: sanitizeRequiredString(parsedAccount.accountNumber, 6, 64, ''),
+            ...(parsedAccount.bankName
+              ? { bankName: sanitizeRequiredString(parsedAccount.bankName, 2, 100, '') }
+              : {}),
+          }
+        : undefined;
+      if (!current || current.assignedRiderUid !== user.uid) throw new Error('This order is not assigned to you.');
+      if (!['Submitted to PakWay House', 'Purchased & In Transit via GENX', 'Delivered'].includes(current.status)) {
+        throw new Error('Payout becomes available after PakWay House handover.');
+      }
+      if (current.withdrawal) throw new Error('A payout request already exists for this order.');
+      if (!account || !account.accountTitle || !account.accountNumber || !account.bankName) {
+        throw new Error('Add your payout account details before requesting a payout.');
+      }
+      const feeUSD = Number(current.riderServiceFeeUSD || 0);
+      const grossCents = Number.isFinite(feeUSD) ? Math.trunc(Math.round(feeUSD * 100)) : 0;
+      if (grossCents <= 0) throw new Error('This order has no payable Rider service fee.');
+      const feeCents = Math.trunc(Math.round(grossCents / 20));
+      const requestPayload = {
+        id: current.id,
+        orderId: current.id,
+        riderUid: user.uid,
+        riderName: sanitizeRequiredString(current.assignedRiderName || user.displayName || 'Rider', 2, 120, 'Rider'),
+        buyerName: sanitizeRequiredString(current.buyerName || 'Customer', 2, 120, 'Customer'),
+        title: sanitizeRequiredString(current.title, 2, 200, 'Sourcing Order'),
+        targetMarket: sanitizeRequiredString(current.targetMarket, 2, 120, 'Lahore'),
+        payoutAccount: account,
+        grossCents,
+        feeCents,
+        netCents: grossCents - feeCents,
+        status: 'Requested' as const,
+        requestedAt: serverTimestamp(),
+        serverCreatedAt: serverTimestamp(),
+        serverUpdatedAt: serverTimestamp(),
+      };
+      activePath = `riderWithdrawals/${order.id}`;
+      tx.update(orderRef, {
+        withdrawal: {
+          grossCents, feeCents, netCents: grossCents - feeCents,
+          status: 'Requested', requestedAt: serverTimestamp(),
+        },
+        serverUpdatedAt: serverTimestamp(),
+      });
+      tx.set(withdrawalRef, requestPayload);
     });
-    tx.set(withdrawalRef, request);
-  });
+  } catch (error) {
+    const code = (error as { code?: string })?.code;
+    if (code) {
+      handleFirestoreError(error, OperationType.WRITE, activePath);
+    }
+    throw error;
+  }
 }
 
 export function subscribeToRiderWithdrawalRequests(
@@ -1552,34 +1665,90 @@ export function subscribeToRiderWithdrawalRequests(
   });
 }
 
+export function subscribeToRiderWithdrawalsForRider(
+  riderUid: string,
+  onData: (requests: RiderWithdrawalRequest[]) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  if (!riderUid) return () => {};
+  return onSnapshot(
+    query(collection(db, 'riderWithdrawals'), where('riderUid', '==', riderUid)),
+    (snapshot) => {
+      onData(snapshot.docs.map((d) => ({
+        ...(d.data() as Omit<RiderWithdrawalRequest, 'id'>),
+        id: d.id,
+      })));
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'riderWithdrawals');
+      } catch (wrapped) {
+        if (onError && wrapped instanceof Error) onError(wrapped);
+      }
+    }
+  );
+}
+
 export async function markRiderWithdrawalPaid(request: RiderWithdrawalRequest): Promise<void> {
   const adminUser = auth.currentUser;
   if (!adminUser || !isAdminUser(adminUser)) throw new Error('Only the verified Admin can clear a payout request.');
   const orderRef = doc(db, 'orders', request.orderId);
   const withdrawalRef = doc(db, 'riderWithdrawals', request.id);
-  await runTransaction(db, async (tx) => {
-    const [orderSnap, withdrawalSnap] = await Promise.all([tx.get(orderRef), tx.get(withdrawalRef)]);
-    const order = orderSnap.data() as SourcingOrder | undefined;
-    const current = withdrawalSnap.data() as RiderWithdrawalRequest | undefined;
-    if (!order || !current || current.status !== 'Requested' || order.withdrawal?.status !== 'Requested') {
-      throw new Error('This payout was already updated. Refresh the request list.');
-    }
-    if (current.riderUid !== order.assignedRiderUid || current.grossCents !== order.withdrawal.grossCents ||
-        current.feeCents !== order.withdrawal.feeCents || current.netCents !== order.withdrawal.netCents) {
-      throw new Error('Payout details no longer match the order. Review the request again.');
-    }
-    tx.update(withdrawalRef, {
-      status: 'Paid', paidAt: serverTimestamp(), paidBy: adminUser.uid,
-      serverUpdatedAt: serverTimestamp(),
+  let activePath = `orders/${request.orderId}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      activePath = `orders/${request.orderId}`;
+      const [orderSnap, withdrawalSnap] = await Promise.all([tx.get(orderRef), tx.get(withdrawalRef)]);
+      const order = orderSnap.data() as SourcingOrder | undefined;
+      const current = withdrawalSnap.data() as RiderWithdrawalRequest | undefined;
+      if (!current) {
+        throw new Error('This withdrawal request record could not be found. Refresh and retry.');
+      }
+      if (current.status === 'Paid' && (!order?.withdrawal || order.withdrawal.status === 'Paid')) {
+        throw new Error('This payout has already been marked as Paid.');
+      }
+      if (!order || !order.withdrawal || current.status !== 'Requested' || order.withdrawal.status !== 'Requested') {
+        throw new Error('This payout was already updated. Refresh the request list.');
+      }
+      if (
+        current.riderUid !== order.assignedRiderUid ||
+        Math.round(Number(current.grossCents)) !== Math.round(Number(order.withdrawal.grossCents)) ||
+        Math.round(Number(current.feeCents)) !== Math.round(Number(order.withdrawal.feeCents)) ||
+        Math.round(Number(current.netCents)) !== Math.round(Number(order.withdrawal.netCents))
+      ) {
+        throw new Error('Payout details no longer match the order. Review the request again.');
+      }
+      const nextWithdrawal: Record<string, unknown> = {
+        grossCents: order.withdrawal.grossCents,
+        feeCents: order.withdrawal.feeCents,
+        netCents: order.withdrawal.netCents,
+        status: 'Paid',
+        paidAt: serverTimestamp(),
+        paidBy: adminUser.uid,
+      };
+      if (order.withdrawal.requestedAt !== undefined) {
+        nextWithdrawal.requestedAt = order.withdrawal.requestedAt;
+      }
+      activePath = `riderWithdrawals/${request.id}`;
+      tx.update(withdrawalRef, {
+        status: 'Paid',
+        paidAt: serverTimestamp(),
+        paidBy: adminUser.uid,
+        serverUpdatedAt: serverTimestamp(),
+      });
+      activePath = `orders/${request.orderId}`;
+      tx.update(orderRef, {
+        withdrawal: nextWithdrawal,
+        serverUpdatedAt: serverTimestamp(),
+      });
     });
-    tx.update(orderRef, {
-      withdrawal: {
-        ...order.withdrawal,
-        status: 'Paid', paidAt: serverTimestamp(), paidBy: adminUser.uid,
-      },
-      serverUpdatedAt: serverTimestamp(),
-    });
-  });
+  } catch (error) {
+    const code = (error as { code?: string })?.code;
+    if (code) {
+      handleFirestoreError(error, OperationType.WRITE, activePath);
+    }
+    throw error;
+  }
 }
 
 export async function syncOrdersToFirestore(
@@ -1682,7 +1851,12 @@ export async function syncOrdersToFirestore(
         } else if (key === 'chatMessages' && Array.isArray(newVal)) {
           patch[key] = stripUndefinedDeep(newVal.slice(-150));
         } else if (key === 'items' && Array.isArray(newVal)) {
-          patch[key] = stripUndefinedDeep(newVal.slice(0, 25));
+          patch[key] = stripUndefinedDeep(
+            newVal.slice(0, 25).map((item) => ({
+              ...item,
+              productUrl: sanitizeSafeHttpUrl(item.productUrl),
+            }))
+          );
         } else if (
           key === 'declinedRiderNames' && Array.isArray(newVal)
         ) {

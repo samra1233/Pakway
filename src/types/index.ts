@@ -76,6 +76,7 @@ export interface SourcingProductItem {
   productType: string;
   title: string;
   details: string;
+  productUrl?: string;
   targetMarket: string;
   quantity: number;
   priceKnown: boolean;
@@ -99,6 +100,15 @@ export type RiderServiceFeeTier = 'regular-per-order' | 'extra-full-day';
 export interface RiderServiceFeeConfig {
   regularPerOrderFeeUSD: number;
   extraFullDayFeeUSD: number;
+  updatedAt?: string;
+}
+
+export interface PakwayHouseConfig {
+  hubName: string;
+  streetAddress: string;
+  city: string;
+  contactPhone?: string;
+  instructions?: string;
   updatedAt?: string;
 }
 

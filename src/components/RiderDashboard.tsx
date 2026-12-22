@@ -13,9 +13,12 @@ import {
   CheckCircle2,
   Clock,
   DollarSign,
+  ExternalLink,
   Eye,
   FileCheck,
   Image as ImageIcon,
+  Landmark,
+  Link2,
   Lock,
   LogOut,
   MapPin,
@@ -26,8 +29,6 @@ import {
   Send,
   ShieldCheck,
   ShoppingBag,
-  Sparkles,
-  Star,
   Store,
   Truck,
   Upload,
@@ -40,10 +41,12 @@ import {
   RiderProfile,
   ChatMessage,
   Page,
+  PakwayHouseConfig,
   RiderServiceFeeConfig,
   RiderServiceFeeTier,
   UploadedDoc,
   RiderPayoutAccount,
+  RiderWithdrawalRequest,
 } from '../types/index.ts';
 import { RiderPurchaseSteps } from './RiderPurchaseSteps.tsx';
 import { PakWayLogo } from './PakWayLogo.tsx';
@@ -60,7 +63,12 @@ import {
   hasCustomerPaidForOrder,
   getRiderPayoutUSD,
 } from '../utils/riderDealLogic.ts';
-import { formatSourceRequestPrice, getSourceRequestItems, orderCustomerName } from '../utils/sourceRequestDetails.ts';
+import {
+  formatSourceRequestPrice,
+  getSourceRequestItems,
+  orderCustomerName,
+  sanitizeSafeHttpUrl,
+} from '../utils/sourceRequestDetails.ts';
 
 import { compressImageFileToDataUrl } from '../utils/imageCompression.ts';
 import {
@@ -76,6 +84,7 @@ import {
   saveRiderPayoutAccount,
   requestOrderWithdrawal,
   sendOrderChatMessage,
+  subscribeToRiderWithdrawalsForRider,
 } from '../services/firestoreSync.ts';
 import { auth } from '../firebase.ts';
 
@@ -84,6 +93,7 @@ interface RiderDashboardProps {
   orders: SourcingOrder[];
   onOrdersChange: React.Dispatch<React.SetStateAction<SourcingOrder[]>>;
   riderFeeConfig: RiderServiceFeeConfig;
+  pakwayHouseConfig?: PakwayHouseConfig;
   onUpdateRiderProfile?: (updated: RiderProfile) => Promise<void> | void;
   onLogout: () => void;
   onSwitchPortal?: (page: Page) => void;
@@ -113,9 +123,11 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
   orders,
   onOrdersChange,
   riderFeeConfig,
+  pakwayHouseConfig,
   onUpdateRiderProfile,
   onLogout,
 }) => {
+  const activeHubName = pakwayHouseConfig?.hubName?.trim() || 'PakWay House, Jallo';
   // Determine Rider's assigned city & KYC approval state
   const isRiderApproved = isRiderApprovedForPortal(rider);
   const hasSubmittedKycDocuments = hasRiderSubmittedKycDocs(rider);
@@ -213,6 +225,19 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
     fileName: string;
     dataUrl?: string;
   } | null>(null);
+  const [riderWithdrawalRequests, setRiderWithdrawalRequests] = useState<RiderWithdrawalRequest[]>([]);
+
+  useEffect(() => {
+    if (!rider.uid) {
+      setRiderWithdrawalRequests([]);
+      return;
+    }
+    return subscribeToRiderWithdrawalsForRider(
+      rider.uid,
+      (items) => setRiderWithdrawalRequests(items),
+      () => {}
+    );
+  }, [rider.uid]);
 
   // Strictly filter all orders so ONLY real Admin-approved orders in Rider's city are visible!
   const sharedApprovedOrders = orders.filter(
@@ -579,7 +604,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
   );
 
   const kycInputClass =
-    'w-full px-4 py-3 rounded-xl bg-slate-50/70 hover:bg-slate-50 border border-slate-200/90 focus:border-emerald-600 focus:bg-white focus:ring-4 focus:ring-emerald-500/10 text-sm font-medium text-slate-900 placeholder:text-slate-400 transition-all outline-none';
+    'w-full px-4 py-3 rounded-2xl bg-white/85 hover:bg-white border border-emerald-900/12 focus:border-emerald-600 focus:bg-white focus:ring-4 focus:ring-emerald-500/12 text-sm font-medium text-slate-900 placeholder:text-slate-400 transition-all outline-none shadow-2xs';
 
   const handleKycFileSelect = (
     field: 'cnicFrontUrl' | 'cnicBackUrl' | 'licenseUrl',
@@ -697,8 +722,8 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
     ];
 
     return (
-      <div className="rounded-3xl bg-white border border-slate-200/85 p-6 sm:p-8 shadow-[0_12px_36px_-18px_rgba(15,23,42,0.1)] space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-5">
+      <div className="rounded-3xl liquid-glass-panel p-6 sm:p-8 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-900/10 pb-5">
           <div>
             <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">
               Rider KYC &amp; Profile Verification
@@ -887,12 +912,12 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
           </div>
 
           {/* Mandatory KYC Document Uploads */}
-          <div className="pt-4 border-t border-slate-100 space-y-3">
+          <div className="pt-4 border-t border-emerald-900/10 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-800">
                 Mandatory KYC Document Scans <span className="text-rose-500">*</span>
               </span>
-              <span className="text-[11px] text-slate-400">
+              <span className="text-[11px] text-slate-500">
                 PNG, JPG, WEBP or PDF · Reviewed by PakWay Admin
               </span>
             </div>
@@ -914,8 +939,8 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                       onClick={() => slot.ref.current?.click()}
                       className={`w-full p-4 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-3 ${
                         fileName
-                          ? 'bg-emerald-50/70 border-emerald-300/80 text-slate-900'
-                          : 'bg-slate-50/70 hover:bg-slate-50 border-dashed border-slate-300 text-slate-700'
+                          ? 'bg-emerald-50/85 border-emerald-300/90 text-slate-900 shadow-xs'
+                          : 'liquid-glass-well hover:bg-white/90 border-dashed border-emerald-900/20 text-slate-700'
                       }`}
                     >
                       <div className="min-w-0">
@@ -942,7 +967,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
             <button
               type="submit"
               disabled={isSavingRiderProfile}
-              className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-600 via-emerald-700 to-teal-700 hover:from-emerald-500 hover:to-teal-600 text-white font-display text-xs sm:text-sm font-bold shadow-lg shadow-emerald-900/15 cursor-pointer disabled:opacity-60 transition-all"
+              className="px-6 py-3.5 rounded-2xl liquid-glass-btn-primary font-display text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-60"
             >
               {isSavingRiderProfile
                 ? 'Saving KYC Profile...'
@@ -955,7 +980,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setIsEditingGateKyc(false)}
-                className="px-5 py-3.5 rounded-2xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-semibold cursor-pointer transition-colors"
+                className="px-5 py-3.5 rounded-2xl liquid-glass-btn-secondary text-xs font-semibold cursor-pointer"
               >
                 Cancel Edit
               </button>
@@ -965,7 +990,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => navigateToRiderPage('city-orders')}
-                className="px-5 py-3.5 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
+                className="px-5 py-3.5 rounded-2xl liquid-glass-btn-secondary text-xs font-semibold cursor-pointer"
               >
                 Back to City Orders
               </button>
@@ -1004,7 +1029,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
       id: 'purchase-dispatch',
       stepNumber: '03',
       title: 'Purchase & Handover',
-      subtitle: 'Drop off at PakWay House',
+      subtitle: `Drop off at ${activeHubName}`,
       badge: activeOrderObj
         ? activeOrderObj.purchaseReceipt
           ? 'Ready'
@@ -1042,13 +1067,13 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
       isEditingGateKyc;
 
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-50 via-emerald-50/25 to-slate-100 text-slate-900 font-sans relative overflow-x-hidden">
-        <header className="sticky top-0 z-40 bg-white/85 backdrop-blur-xl border-b border-slate-200/80">
+      <div className="min-h-screen liquid-glass-canvas text-slate-900 font-sans relative overflow-x-hidden">
+        <header className="sticky top-0 z-40 liquid-glass-navbar">
           <div className="max-w-5xl mx-auto px-4 sm:px-6 h-20 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 shrink-0">
               <PakWayLogo size="md" />
-              <div className="h-5 w-px bg-slate-200 hidden sm:block" />
-              <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 border border-slate-200/80 text-xs font-semibold text-slate-700">
+              <div className="h-5 w-px bg-emerald-900/15 hidden sm:block" />
+              <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full liquid-glass-subcard text-xs font-semibold text-slate-700">
                 <Lock className="w-3.5 h-3.5 text-amber-600" />
                 <span>Rider Verification Gate</span>
               </span>
@@ -1056,10 +1081,10 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
 
             <div className="flex items-center gap-2.5 shrink-0">
               <span
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold ${
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border text-xs font-semibold ${
                   rider.kycStatus === 'Rejected'
-                    ? 'bg-rose-50 border-rose-200 text-rose-700'
-                    : 'bg-amber-50 border-amber-200 text-amber-800'
+                    ? 'bg-rose-50/90 border-rose-200 text-rose-700'
+                    : 'bg-amber-50/90 border-amber-200 text-amber-800'
                 }`}
               >
                 <Clock className="w-3.5 h-3.5 shrink-0" />
@@ -1068,7 +1093,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               <button
                 type="button"
                 onClick={onLogout}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 text-xs font-semibold text-slate-700 hover:text-rose-700 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl liquid-glass-btn-danger text-xs font-semibold cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Sign Out</span>
@@ -1105,9 +1130,9 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
 
         <main className="max-w-4xl mx-auto px-4 sm:px-6 py-10 space-y-6">
           {/* Executive Status Banner */}
-          <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950 text-white p-6 sm:p-8 shadow-xl shadow-slate-900/10 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+          <div className="rounded-3xl liquid-glass-emerald text-white p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
             <div className="space-y-2 max-w-2xl">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] font-semibold tracking-wide text-amber-300">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 border border-white/25 text-[11px] font-semibold tracking-wide text-amber-200">
                 <Lock className="w-3.5 h-3.5" />
                 <span>
                   {!hasSubmittedKycDocuments
@@ -1124,7 +1149,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   ? 'Update Your KYC Documents'
                   : 'Rider Portal Locked Pending Admin Review'}
               </h1>
-              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              <p className="text-xs sm:text-sm text-emerald-50/90 leading-relaxed">
                 {!hasSubmittedKycDocuments
                   ? 'Riders must complete identity verification (CNIC Front, CNIC Back, Driving License, phone, and home address) and receive Admin approval before accessing City Orders or Buyer Chat.'
                   : rider.kycStatus === 'Rejected'
@@ -1133,14 +1158,14 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               </p>
             </div>
 
-            <div className="shrink-0 rounded-2xl bg-white/10 backdrop-blur-sm border border-white/15 px-5 py-4 text-left sm:text-right">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+            <div className="shrink-0 rounded-2xl bg-white/15 border border-white/25 px-5 py-4 text-left sm:text-right">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-100/80">
                 Account Status
               </div>
               <div className="font-display text-sm sm:text-base font-bold text-white mt-0.5">
                 {!hasSubmittedKycDocuments ? 'KYC Incomplete' : rider.kycStatus}
               </div>
-              <div className="text-[11px] text-emerald-300 mt-1">
+              <div className="text-[11px] text-emerald-200 mt-1">
                 Auto-unlocks on Admin approval
               </div>
             </div>
@@ -1149,10 +1174,10 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
           {showKycFormInGate ? (
             renderRiderKycFormCard(false)
           ) : (
-            <div className="rounded-3xl bg-white border border-slate-200/85 p-6 sm:p-8 shadow-[0_12px_36px_-18px_rgba(15,23,42,0.1)] space-y-6">
+            <div className="rounded-3xl liquid-glass-panel p-6 sm:p-8 space-y-6">
               {/* 3-Step Approval Timeline */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200/80 p-4 space-y-1">
+                <div className="rounded-2xl bg-emerald-50/85 border border-emerald-200/80 p-4 space-y-1">
                   <div className="flex items-center gap-2 text-xs font-bold text-emerald-800">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                     <span>1. KYC Submitted</span>
@@ -1162,7 +1187,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   </p>
                 </div>
 
-                <div className="rounded-2xl bg-amber-50/80 border border-amber-200/80 p-4 space-y-1">
+                <div className="rounded-2xl bg-amber-50/85 border border-amber-200/80 p-4 space-y-1">
                   <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
                     <Clock className="w-4 h-4 text-amber-600" />
                     <span>2. Admin Review</span>
@@ -1172,7 +1197,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   </p>
                 </div>
 
-                <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-1">
+                <div className="rounded-2xl liquid-glass-well p-4 space-y-1">
                   <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
                     <Lock className="w-4 h-4 text-slate-400" />
                     <span>3. Portal Unlocks</span>
@@ -1184,8 +1209,8 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               </div>
 
               {/* Submitted Rider Summary */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-100 text-xs">
-                <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/80 space-y-1">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-emerald-900/10 text-xs">
+                <div className="p-4 rounded-2xl liquid-glass-well space-y-1">
                   <span className="text-[11px] font-semibold text-slate-500 block">
                     Applicant &amp; Contact
                   </span>
@@ -1195,7 +1220,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   </div>
                 </div>
 
-                <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/80 space-y-1">
+                <div className="p-4 rounded-2xl liquid-glass-well space-y-1">
                   <span className="text-[11px] font-semibold text-slate-500 block">
                     City Hub &amp; Vehicle
                   </span>
@@ -1208,7 +1233,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   </div>
                 </div>
 
-                <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/80 space-y-1">
+                <div className="p-4 rounded-2xl liquid-glass-well space-y-1">
                   <span className="text-[11px] font-semibold text-slate-500 block">
                     Uploaded KYC Files
                   </span>
@@ -1221,11 +1246,11 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-emerald-900/10">
                 <button
                   type="button"
                   onClick={() => setIsEditingGateKyc(true)}
-                  className="px-5 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
+                  className="px-5 py-2.5 rounded-2xl liquid-glass-btn-secondary text-xs font-semibold cursor-pointer"
                 >
                   Edit / Update KYC Details
                 </button>
@@ -1241,16 +1266,16 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-emerald-50/25 to-slate-100 text-slate-900 font-sans relative overflow-x-hidden selection:bg-emerald-500/20 selection:text-emerald-950">
+    <div className="min-h-screen liquid-glass-canvas text-slate-900 font-sans relative overflow-x-hidden selection:bg-emerald-500/20 selection:text-emerald-950">
       {/* ================================================================= */}
       {/* TOP NAVIGATION BAR */}
       {/* ================================================================= */}
-      <header className="sticky top-0 z-40 bg-white/85 backdrop-blur-xl border-b border-slate-200/80">
+      <header className="sticky top-0 z-40 liquid-glass-navbar">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-20 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 shrink-0">
             <PakWayLogo size="md" />
-            <div className="h-5 w-px bg-slate-200 hidden sm:block" />
-            <div className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 border border-slate-200/80 text-xs font-semibold text-slate-700 whitespace-nowrap">
+            <div className="h-5 w-px bg-emerald-900/15 hidden sm:block" />
+            <div className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full liquid-glass-subcard text-xs font-semibold text-slate-700 whitespace-nowrap">
               <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
               <span>{displayCityName} Hub</span>
             </div>
@@ -1260,23 +1285,18 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
             <button
               type="button"
               onClick={() => navigateToRiderPage('earnings-kyc')}
-              className="hidden md:flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200/90 text-xs font-semibold text-slate-700 whitespace-nowrap cursor-pointer transition-colors"
+              className="hidden md:flex items-center gap-2.5 px-3.5 py-1.5 rounded-2xl liquid-glass-subcard hover:bg-white text-xs font-semibold text-slate-800 whitespace-nowrap cursor-pointer transition-all"
             >
-              <div className="w-6 h-6 rounded-lg bg-slate-900 text-white flex items-center justify-center font-mono text-[11px] font-bold">
+              <div className="w-6 h-6 rounded-lg bg-emerald-700 text-white flex items-center justify-center font-mono text-[11px] font-bold shadow-2xs">
                 {riderInitials}
               </div>
               <span className="font-bold text-slate-900">{riderDisplayName}</span>
-              <span className="text-slate-300">·</span>
-              <span className="inline-flex items-center gap-1 text-amber-600 font-bold tabular-nums">
-                <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
-                <span>{rider.rating.toFixed(1)}</span>
-              </span>
             </button>
 
             <button
               type="button"
-              onClick={() => navigateToRiderPage('earnings-kyc')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100/80 border border-emerald-200/80 text-xs font-semibold text-emerald-800 transition-colors cursor-pointer whitespace-nowrap"
+              onClick={() => navigateToRiderPage('profile-kyc')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-50/90 hover:bg-emerald-100/90 border border-emerald-200/80 text-xs font-semibold text-emerald-800 transition-colors cursor-pointer whitespace-nowrap"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
               <span className="hidden sm:inline">KYC Verified</span>
@@ -1285,7 +1305,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
             <button
               type="button"
               onClick={onLogout}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-rose-50 border border-slate-200 hover:border-rose-200 text-xs font-semibold text-slate-700 hover:text-rose-700 transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl liquid-glass-btn-danger text-xs font-semibold cursor-pointer whitespace-nowrap"
             >
               <LogOut className="w-3.5 h-3.5 shrink-0" />
               <span>Log Out</span>
@@ -1305,7 +1325,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
             exit={{ opacity: 0, y: -12 }}
             className="relative z-30 max-w-6xl mx-auto px-4 sm:px-6 pt-5"
           >
-            <div className="px-4 py-3.5 rounded-2xl bg-slate-900 text-white shadow-lg flex items-center justify-between gap-4">
+            <div className="px-4 py-3.5 rounded-2xl bg-slate-900/95 text-white shadow-lg flex items-center justify-between gap-4 border border-white/10">
               <div className="flex items-center gap-2.5 text-xs sm:text-sm font-medium">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span>{toastMessage}</span>
@@ -1329,7 +1349,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
       <main className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-8">
         <nav
           aria-label="Rider Portal Pages"
-          className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5 rounded-2xl border border-slate-200/90 bg-white p-1.5 shadow-[0_4px_16px_-10px_rgba(15,23,42,0.16)]"
+          className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 rounded-3xl liquid-glass-panel p-2"
         >
           {stepNavigationItems.map((item) => {
             const Icon = item.icon;
@@ -1341,29 +1361,29 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                 aria-current={isActive ? 'page' : undefined}
                 aria-label={`${item.stepNumber} ${item.title}, ${item.subtitle}, ${item.badge}`}
                 onClick={() => navigateToRiderPage(item.id)}
-                className={`group flex min-w-0 flex-col items-stretch rounded-xl border p-2.5 text-left sm:px-4 sm:py-3 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 ${
+                className={`group flex min-w-0 flex-col items-stretch rounded-2xl p-3 text-left sm:px-4 sm:py-3.5 cursor-pointer transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 ${
                   isActive
-                    ? 'border-slate-900 bg-slate-900 text-white shadow-sm'
-                    : 'border-slate-100 bg-slate-50/60 text-slate-900 hover:border-emerald-200 hover:bg-emerald-50/60'
+                    ? 'liquid-glass-emerald text-white'
+                    : 'liquid-glass-subcard text-slate-900 hover:bg-white/90 hover:border-emerald-300/80'
                 }`}
               >
                 <span className="flex items-center gap-2">
                   <span
-                    className={`grid size-7 shrink-0 place-items-center rounded-lg sm:size-8 ${
-                      isActive ? 'bg-emerald-400/15 text-emerald-300' : 'bg-emerald-100/70 text-emerald-800'
+                    className={`grid size-7 shrink-0 place-items-center rounded-xl sm:size-8 ${
+                      isActive ? 'bg-white/20 text-emerald-100' : 'liquid-glass-orb text-emerald-800'
                     }`}
                   >
                     <Icon className="size-4 sm:size-[18px]" />
                   </span>
-                  <span className={`hidden shrink-0 sm:inline text-[10px] font-bold tracking-[0.12em] ${isActive ? 'text-emerald-300' : 'text-slate-500'}`}>
+                  <span className={`hidden shrink-0 sm:inline text-[10px] font-bold tracking-[0.12em] ${isActive ? 'text-emerald-200' : 'text-slate-500'}`}>
                     STEP {item.stepNumber}
                   </span>
                   <span
                     title={item.badge}
                     className={`ml-auto min-w-0 truncate rounded-full px-2.5 py-0.5 text-center text-[11px] font-semibold leading-4 tabular-nums ${
                       isActive
-                        ? 'bg-emerald-400/15 text-emerald-200'
-                        : 'bg-white text-slate-700 ring-1 ring-inset ring-slate-200'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-white/90 text-slate-700 ring-1 ring-inset ring-emerald-900/12'
                     }`}
                   >
                     {item.badge}
@@ -1372,7 +1392,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                 <span className="mt-2 font-display text-[13px] font-bold leading-snug sm:text-[15px]">
                   {item.title}
                 </span>
-                <span className={`mt-0.5 hidden text-xs leading-4 sm:block ${isActive ? 'text-slate-300' : 'text-slate-600'}`}>
+                <span className={`mt-0.5 hidden text-xs leading-4 sm:block ${isActive ? 'text-emerald-100/90' : 'text-slate-600'}`}>
                   {item.subtitle}
                 </span>
               </button>
@@ -1392,7 +1412,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
             className="space-y-6"
           >
             {/* Clean Uncluttered Page 1 Header */}
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200/80 pb-5">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-emerald-900/10 pb-5">
               <div className="space-y-1">
                 <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-700">
                   <Store className="w-3.5 h-3.5" />
@@ -1403,7 +1423,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                 </h1>
               </div>
 
-              <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-slate-200 text-xs font-semibold text-slate-700 shadow-2xs self-start sm:self-auto">
+              <span className="inline-flex items-center gap-2 px-4 py-2 rounded-full liquid-glass-subcard text-xs font-semibold text-slate-700 self-start sm:self-auto">
                 <span className="w-2 h-2 rounded-full bg-emerald-500" />
                 <span>{busy ? 'Active assignment' : visibleCityRequests.length + ' available requests'}</span>
               </span>
@@ -1412,8 +1432,8 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
             {/* Clean List of City Orders */}
             <div className="grid grid-cols-1 gap-5">
               {visibleCityRequests.length === 0 ? (
-                <div className="rounded-3xl bg-white border border-slate-200/85 p-12 text-center shadow-[0_6px_28px_-14px_rgba(15,23,42,0.06)] space-y-3">
-                  <div className="w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-200/80 flex items-center justify-center mx-auto">
+                <div className="rounded-3xl liquid-glass-panel p-12 text-center space-y-3">
+                  <div className="w-14 h-14 rounded-2xl liquid-glass-orb flex items-center justify-center mx-auto">
                     <Store className="w-7 h-7 text-emerald-600" />
                   </div>
                   <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">
@@ -1434,6 +1454,9 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   const firstAttachedImg =
                     orderItems.find((i) => i.sourceImage)?.sourceImage ||
                     order.sourceImage;
+                  const itemLinks = orderItems
+                    .map((i) => ({ title: i.title, url: sanitizeSafeHttpUrl(i.productUrl) }))
+                    .filter((entry): entry is { title: string; url: string } => Boolean(entry.url));
                   const inlinePriceValue =
                     inlineOrderPriceInputs[order.id] ??
                     (order.riderQuotedProductPriceUSD
@@ -1445,12 +1468,12 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   return (
                     <div
                       key={order.id} data-testid={`order-${order.id}`}
-                      className="rounded-3xl bg-white border border-slate-200/85 p-6 sm:p-7 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.08)] space-y-5"
+                      className="rounded-3xl liquid-glass-card p-6 sm:p-7 space-y-5"
                     >
                       {/* Clean Header Meta Strip */}
-                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-900/10 pb-4">
                         <div className="flex flex-wrap items-center gap-2.5 text-xs">
-                          <span title={orderCustomerName(order)} className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-mono font-bold max-w-full truncate">
+                          <span title={orderCustomerName(order)} className="px-3 py-1 rounded-xl bg-emerald-900 text-white font-mono font-bold max-w-full truncate shadow-2xs">
                             {orderCustomerName(order)}
                           </span>
                           <span className="text-slate-500 font-medium">
@@ -1465,16 +1488,16 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
 
                         <div className="flex flex-wrap items-center gap-2">
                           <span
-                            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                            className={`px-3 py-1 rounded-full text-[11px] font-semibold border ${
                               autoTierInfo.tier === 'extra-full-day'
-                                ? 'bg-amber-50 border-amber-200/80 text-amber-800'
-                                : 'bg-emerald-50 border-emerald-200/80 text-emerald-800'
+                                ? 'bg-amber-50/90 border-amber-200/80 text-amber-800'
+                                : 'bg-emerald-50/90 border-emerald-200/80 text-emerald-800'
                             }`}
                           >
                             {autoTierInfo.tierTitle} · $
                             {autoTierInfo.riderFeeUSD.toFixed(2)}
                           </span>
-                          <span className="inline-flex items-center px-3 py-1 rounded-full bg-slate-100 border border-slate-200/80 text-[11px] font-semibold text-slate-700">
+                          <span className="inline-flex items-center px-3 py-1 rounded-full liquid-glass-well text-[11px] font-semibold text-slate-700">
                             {order.riderQuotedProductPriceUSD
                               ? `Final: $${order.riderQuotedProductPriceUSD.toFixed(2)} USD`
                               : isClaimed
@@ -1491,7 +1514,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                             {orderItems.map((it, idx) => (
                               <span
                                 key={it.id || idx}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200/70 text-[11px] font-semibold text-slate-800"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl liquid-glass-well text-[11px] font-semibold text-slate-800"
                               >
                                 <span className="font-mono text-emerald-700 font-bold">
                                   #{idx + 1}
@@ -1519,12 +1542,25 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                                     dataUrl: firstAttachedImg.dataUrl,
                                   })
                                 }
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/80 text-[11px] font-semibold text-emerald-800 cursor-pointer transition-colors"
+                                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-50/90 hover:bg-emerald-100 border border-emerald-200/80 text-[11px] font-semibold text-emerald-800 cursor-pointer transition-colors"
                               >
                                 <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
                                 <span>View Reference Image</span>
                               </button>
                             )}
+                            {itemLinks.map((entry, linkIdx) => (
+                              <a
+                                key={`${entry.url}-${linkIdx}`}
+                                href={entry.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white/90 hover:bg-emerald-50 border border-emerald-200/80 text-[11px] font-semibold text-emerald-700 transition-colors"
+                              >
+                                <Link2 className="w-3.5 h-3.5" />
+                                <span>{itemLinks.length > 1 ? `Link #${linkIdx + 1}` : 'Product Link'}</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            ))}
                           </div>
 
                           <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">
@@ -1545,7 +1581,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                           <button
                             type="button"
                             onClick={() => setInspectedOrderId(order.id)}
-                            className="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200/90 text-slate-700 font-display text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer shadow-2xs transition-colors"
+                            className="px-4 py-2.5 rounded-2xl liquid-glass-btn-secondary font-display text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
                           >
                             <Eye className="w-4 h-4 text-slate-500 shrink-0" />
                             <span>Order Detail</span>
@@ -1557,9 +1593,9 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                             onClick={() =>
                               handleClaimRequestAndOpenChatPage(order)
                             }
-                            className={`px-5 py-2.5 rounded-xl font-display text-xs sm:text-sm font-semibold transition-all inline-flex items-center gap-2 shadow-sm ${
+                            className={`px-5 py-2.5 rounded-2xl font-display text-xs sm:text-sm font-semibold transition-all inline-flex items-center gap-2 ${
                               isRiderApproved
-                                ? 'bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 text-white cursor-pointer'
+                                ? 'liquid-glass-btn-primary text-white cursor-pointer'
                                 : 'bg-slate-200 text-slate-500 cursor-not-allowed'
                             }`}
                           >
@@ -1579,9 +1615,9 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
 
                       {/* Clean Bottom Price / Handover Action Footer */}
                       {!isClaimed ? null : hasCustomerPaidForOrder(order) ? (
-                        <RiderPurchaseSteps key={order.id} order={order} />
+                        <RiderPurchaseSteps key={order.id} order={order} pakwayHouseConfig={pakwayHouseConfig} />
                       ) : isRiderProductPriceLocked(order) ? (
-                        <div className="rounded-2xl bg-emerald-50/60 border border-emerald-200/80 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="rounded-2xl liquid-glass-well px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <div className="space-y-0.5 max-w-md">
                             <div className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
                               <Lock className="w-3.5 h-3.5 text-emerald-700" />
@@ -1593,7 +1629,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                            <div className="px-4 py-2 rounded-xl bg-white border border-emerald-200/90 font-mono text-sm font-bold text-slate-900">
+                            <div className="px-4 py-2 rounded-xl bg-white/95 border border-emerald-200/90 font-mono text-sm font-bold text-slate-900">
                               $
                               {(
                                 order.riderQuotedProductPriceUSD ||
@@ -1609,7 +1645,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                           </div>
                         </div>
                       ) : (
-                        <div className="rounded-2xl bg-slate-50/80 border border-slate-200/80 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="rounded-2xl liquid-glass-well px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                           <div className="space-y-0.5 max-w-md">
                             <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                               <DollarSign className="w-3.5 h-3.5 text-emerald-600" />
@@ -1638,7 +1674,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                                     [order.id]: e.target.value,
                                   }))
                                 }
-                                className="w-full pl-14 pr-3 py-2.5 rounded-xl bg-white border border-slate-200/90 focus:border-emerald-600 focus:ring-4 focus:ring-emerald-500/10 font-mono text-sm font-bold text-slate-900 outline-none transition-all"
+                                className="w-full pl-14 pr-3 py-2.5 rounded-2xl bg-white/95 border border-emerald-900/15 focus:border-emerald-600 focus:ring-4 focus:ring-emerald-500/12 font-mono text-sm font-bold text-slate-900 outline-none transition-all"
                               />
                             </div>
 
@@ -1646,7 +1682,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                               type="button"
                               disabled={!isRiderApproved || savingProductPrice}
                               onClick={() => handleSendInlineProductPrice(order)}
-                              className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-emerald-700 text-white font-display text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                              className="px-4 py-2.5 rounded-2xl liquid-glass-btn-primary font-display text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                             >
                               <CheckCircle2 className="w-4 h-4 shrink-0" />
                               <span>Lock Product Price</span>
@@ -1678,7 +1714,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => navigateToRiderPage('city-orders')}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl liquid-glass-btn-secondary text-xs font-semibold cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5 text-emerald-600" />
                 <span>Back to {displayCityName} Orders</span>
@@ -1687,7 +1723,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => navigateToRiderPage('purchase-dispatch')}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100/80 border border-emerald-200/80 text-xs font-semibold text-emerald-800 cursor-pointer transition-colors"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl liquid-glass-subcard hover:bg-white text-xs font-semibold text-emerald-800 cursor-pointer transition-colors"
               >
                 <span>Step 3 · Purchase &amp; Handover</span>
                 <ArrowRight className="w-3.5 h-3.5 text-emerald-700" />
@@ -1695,10 +1731,10 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
             </div>
 
             {/* Clean Order Header Strip */}
-            <div className="rounded-3xl bg-white border border-slate-200/85 p-6 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.07)] flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+            <div className="rounded-3xl liquid-glass-panel p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-5">
               <div className="space-y-2 min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200/80 font-semibold text-amber-800">
+                  <span className="px-3 py-1 rounded-full bg-amber-50/90 border border-amber-200/80 font-semibold text-amber-800">
                     Step 2 · Buyer Chat &amp; Rate Lock
                   </span>
                   <span className="font-mono font-semibold text-slate-600 wrap-anywhere">
@@ -1726,7 +1762,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                     ).map((it, idx) => (
                       <span
                         key={it.id || idx}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200/70 text-xs font-medium text-slate-800"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl liquid-glass-well text-xs font-medium text-slate-800"
                       >
                         <span className="font-mono font-bold text-emerald-700">
                           #{idx + 1}
@@ -1748,7 +1784,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   <button
                     type="button"
                     onClick={() => setInspectedOrderId(activeOrderObj.id)}
-                    className="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    className="px-4 py-2.5 rounded-2xl liquid-glass-btn-secondary text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Eye className="w-3.5 h-3.5 text-slate-500" />
                     <span>Order Detail</span>
@@ -1771,15 +1807,15 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                         });
                       }
                     }}
-                    className="px-3.5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/80 text-xs font-semibold text-emerald-800 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    className="px-3.5 py-2.5 rounded-2xl bg-emerald-50/90 hover:bg-emerald-100 border border-emerald-200/80 text-xs font-semibold text-emerald-800 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                   >
                     <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
                     <span>View Image</span>
                   </button>
                 )}
 
-                <div className="text-left sm:text-right pl-2 border-l border-slate-200">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                <div className="text-left sm:text-right pl-3 border-l border-emerald-900/12">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                     Product Price Final
                   </div>
                   <div className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
@@ -1792,11 +1828,11 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
             {/* Dedicated 12-Col Chat & Quote Layout */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               {/* Left 7 Cols: Live Chat Panel */}
-              <div className="lg:col-span-7 rounded-3xl bg-white border border-slate-200/85 shadow-[0_12px_32px_-16px_rgba(15,23,42,0.09)] overflow-hidden flex flex-col">
-                <div className="px-6 py-4 bg-white border-b border-slate-100 flex items-center justify-between gap-3">
+              <div className="lg:col-span-7 rounded-3xl liquid-glass-panel overflow-hidden flex flex-col">
+                <div className="px-6 py-4 bg-white/75 border-b border-emerald-900/10 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3.5 min-w-0">
                     <div className="relative shrink-0">
-                      <div className="w-10 h-10 rounded-full bg-slate-900 text-white font-display text-sm font-bold flex items-center justify-center">
+                      <div className="w-10 h-10 rounded-full bg-emerald-800 text-white font-display text-sm font-bold flex items-center justify-center shadow-xs">
                         {(activeChatDeal.buyerName || 'B').charAt(0).toUpperCase()}
                       </div>
                       <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white absolute bottom-0 right-0" />
@@ -1815,17 +1851,17 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                       </p>
                     </div>
                   </div>
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200/70 text-[11px] font-semibold text-emerald-800 shrink-0">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50/90 border border-emerald-200/70 text-[11px] font-semibold text-emerald-800 shrink-0">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                     <span>{displayCityName} Live</span>
                   </span>
                 </div>
 
                 {/* Chat Message Feed */}
-                <div ref={chatFeed} role="log" aria-label="Order conversation" className="h-[clamp(19rem,45vh,32rem)] overflow-y-auto bg-slate-50/70 p-5 sm:p-6 space-y-4">
+                <div ref={chatFeed} role="log" aria-label="Order conversation" className="h-[clamp(19rem,45vh,32rem)] overflow-y-auto bg-emerald-50/35 p-5 sm:p-6 space-y-4">
                   {chatMessages.length === 0 ? (
-                    <div className="rounded-2xl bg-white border border-slate-200/80 p-7 text-center space-y-2.5 my-4 shadow-2xs">
-                      <div className="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-200/70 text-emerald-700 flex items-center justify-center mx-auto">
+                    <div className="rounded-3xl liquid-glass-card p-7 text-center space-y-2.5 my-4">
+                      <div className="w-11 h-11 rounded-2xl liquid-glass-orb text-emerald-700 flex items-center justify-center mx-auto">
                         <MessageSquare className="w-5 h-5" />
                       </div>
                       <div className="font-display text-sm sm:text-base font-bold text-slate-900">
@@ -1855,8 +1891,8 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                           <div
                             className={`max-w-[82%] rounded-2xl px-4 py-3 text-xs sm:text-sm leading-relaxed ${
                               isRider
-                                ? 'bg-slate-900 text-white rounded-br-sm shadow-xs'
-                                : 'bg-white border border-slate-200/90 text-slate-800 rounded-bl-sm shadow-2xs'
+                                ? 'bg-emerald-800 text-white rounded-br-sm shadow-sm'
+                                : 'bg-white/95 border border-emerald-900/12 text-slate-800 rounded-bl-sm shadow-2xs'
                             }`}
                           >
                             <p className="whitespace-pre-wrap break-words">{msg.text}</p>
@@ -1880,7 +1916,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                               </button>
                             )}
                             {msg.proposedPriceUSD !== undefined && (
-                              <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/30 font-mono text-xs font-bold text-emerald-200 tabular-nums">
+                              <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white/15 border border-white/25 font-mono text-xs font-bold text-emerald-100 tabular-nums">
                                 <span>
                                   Fixed Rate Sent: ${msg.proposedPriceUSD.toFixed(2)} USD
                                 </span>
@@ -1895,9 +1931,9 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
 
                 {/* Message Composer */}
                 {chatError && <p role="alert" className="px-5 py-2 text-xs font-semibold text-rose-700 bg-rose-50 border-t border-rose-100">{chatError}</p>}
-                <div className="p-4 bg-white border-t border-slate-100 space-y-2.5">
+                <div className="p-4 bg-white/75 border-t border-emerald-900/10 space-y-2.5">
                   {chatAttachmentDraft && (
-                    <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900">
+                    <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900">
                       <span className="flex min-w-0 items-center gap-2 truncate"><ImageIcon className="size-4 shrink-0 text-emerald-700" />Attached: {chatAttachmentDraft.name}</span>
                       <button type="button" onClick={() => setChatAttachmentDraft(null)} className="shrink-0 cursor-pointer text-rose-700">Remove</button>
                     </div>
@@ -1913,7 +1949,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                         type="button"
                         disabled={sendingChat}
                         onClick={() => setChatInput(quickReply)}
-                        className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-emerald-50 border border-slate-200/70 text-[11px] font-medium text-slate-600 hover:text-emerald-800 transition-colors cursor-pointer"
+                        className="px-3 py-1 rounded-full liquid-glass-well hover:bg-emerald-50 text-[11px] font-medium text-slate-600 hover:text-emerald-800 transition-colors cursor-pointer"
                       >
                         {quickReply}
                       </button>
@@ -1921,7 +1957,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   </div>
                   <form
                     onSubmit={handleSendChatMessage}
-                    className="flex items-center gap-2 bg-slate-50/80 border border-slate-200/90 focus-within:bg-white focus-within:border-emerald-600 focus-within:ring-4 focus-within:ring-emerald-500/10 rounded-2xl p-1.5 transition-all"
+                    className="flex items-center gap-2 bg-white/90 border border-emerald-900/15 focus-within:bg-white focus-within:border-emerald-600 focus-within:ring-4 focus-within:ring-emerald-500/10 rounded-2xl p-1.5 transition-all"
                   >
                     <input ref={chatFileInputRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={handleChatImageSelect} className="hidden" />
                     <button
@@ -1930,7 +1966,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                       onClick={() => chatFileInputRef.current?.click()}
                       aria-label="Attach photo in chat"
                       title="Attach photo"
-                      className="shrink-0 rounded-xl border border-slate-200/80 bg-white p-2.5 text-slate-600 transition-colors hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-60"
+                      className="shrink-0 rounded-xl border border-emerald-900/12 bg-white p-2.5 text-slate-600 transition-colors hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-60"
                     >
                       {readingChatAttachment ? <RefreshCw className="size-4 animate-spin" /> : <ImageIcon className="size-4" />}
                     </button>
@@ -1946,7 +1982,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                     <button
                       type="submit"
                       disabled={sendingChat || readingChatAttachment || (!chatInput.trim() && !chatAttachmentDraft)}
-                      className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+                      className="px-4 py-2.5 rounded-xl liquid-glass-btn-primary disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                     >
                       <Send className="w-3.5 h-3.5" />
                       <span>Send</span>
@@ -1956,13 +1992,13 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               </div>
 
               {/* Right 5 Cols: Rate Lock / Payment Handover Card */}
-              <div className="lg:col-span-5 rounded-3xl bg-white border border-slate-200/85 p-6 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.07)] space-y-5">
+              <div className="lg:col-span-5 rounded-3xl liquid-glass-panel p-6 space-y-5">
                 {activeOrderObj && hasCustomerPaidForOrder(activeOrderObj) ? (
-                  <RiderPurchaseSteps key={activeOrderObj.id} order={activeOrderObj} />
+                  <RiderPurchaseSteps key={activeOrderObj.id} order={activeOrderObj} pakwayHouseConfig={pakwayHouseConfig} />
                 ) : activeOrderObj &&
                   isRiderProductPriceLocked(activeOrderObj) ? (
                   <>
-                    <div className="border-b border-slate-100 pb-4 space-y-1">
+                    <div className="border-b border-emerald-900/10 pb-4 space-y-1">
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
                         <Lock className="w-3.5 h-3.5" />
                         <span>Rate Locked (Not Editable)</span>
@@ -1975,7 +2011,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                       </p>
                     </div>
 
-                    <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 flex items-center justify-between">
+                    <div className="p-4 rounded-2xl bg-emerald-50/85 border border-emerald-200/80 flex items-center justify-between">
                       <div className="flex items-center gap-2 text-xs font-semibold text-emerald-900">
                         <Lock className="w-4 h-4 text-emerald-700" />
                         <span>Locked Product Price</span>
@@ -1991,7 +2027,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                       </span>
                     </div>
 
-                    <div className="rounded-2xl bg-slate-50/80 border border-slate-200/80 p-4 space-y-2.5 text-xs">
+                    <div className="rounded-2xl liquid-glass-well p-4 space-y-2.5 text-xs">
                       <div className="flex items-center justify-between font-mono text-slate-600">
                         <span className="font-sans">Rider Service Fee:</span>
                         <span className="font-bold text-slate-800">
@@ -2014,8 +2050,8 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                       </div>
                     </div>
 
-                    <div className="w-full py-3.5 px-5 rounded-2xl bg-slate-900 text-white font-display text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 select-none">
-                      <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <div className="w-full py-3.5 px-5 rounded-2xl liquid-glass-emerald text-white font-display text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 select-none">
+                      <Lock className="w-4 h-4 text-emerald-200 shrink-0" />
                       <span>
                         Price Locked ($
                         {(
@@ -2029,7 +2065,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   </>
                 ) : (
                   <>
-                    <div className="border-b border-slate-100 pb-4 space-y-1">
+                    <div className="border-b border-emerald-900/10 pb-4 space-y-1">
                       <span className="text-xs font-semibold text-emerald-700 block">
                         Final Shop Product Rate
                       </span>
@@ -2061,12 +2097,12 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                           onChange={(e) =>
                             setNegotiatedProductPriceInput(e.target.value)
                           }
-                          className="w-full pl-9 pr-4 py-3 rounded-xl bg-slate-50/70 focus:bg-white border border-slate-200/90 focus:border-emerald-600 focus:ring-4 focus:ring-emerald-500/10 font-mono text-lg font-bold text-slate-900 tabular-nums transition-all outline-none"
+                          className="w-full pl-9 pr-4 py-3 rounded-2xl bg-white/90 focus:bg-white border border-emerald-900/15 focus:border-emerald-600 focus:ring-4 focus:ring-emerald-500/12 font-mono text-lg font-bold text-slate-900 tabular-nums transition-all outline-none"
                         />
                       </div>
                     </div>
 
-                    <div className="rounded-2xl bg-slate-50/80 border border-slate-200/80 p-4 space-y-2.5 text-xs">
+                    <div className="rounded-2xl liquid-glass-well p-4 space-y-2.5 text-xs">
                       <div className="flex items-center justify-between font-mono">
                         <span className="font-sans font-semibold text-slate-700">
                           Product Price Final:
@@ -2101,7 +2137,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                       type="button"
                       disabled={savingProductPrice}
                       onClick={handleSendFinalProductOffer}
-                      className="w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 text-white font-display text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-emerald-900/15"
+                      className="w-full py-3.5 px-5 rounded-2xl liquid-glass-btn-primary font-display text-xs sm:text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <CheckCircle2 className="w-4 h-4 shrink-0" />
                       <span>
@@ -2134,7 +2170,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => navigateToRiderPage('buyer-chat')}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl liquid-glass-btn-secondary text-xs font-semibold cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5 text-emerald-600" />
                 <span>Back to Buyer Chat &amp; Rate Lock</span>
@@ -2143,36 +2179,36 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => navigateToRiderPage('earnings-kyc')}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100/80 border border-emerald-200/80 text-xs font-semibold text-emerald-800 cursor-pointer transition-colors"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl liquid-glass-subcard hover:bg-white text-xs font-semibold text-emerald-800 cursor-pointer transition-colors"
               >
-                <span>Step 4 · Earnings &amp; KYC</span>
+                <span>Step 4 · Earnings &amp; Withdrawals</span>
                 <ArrowRight className="w-3.5 h-3.5 text-emerald-700" />
               </button>
             </div>
 
-            {/* Executive Dark Banner */}
-            <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950 text-white p-6 sm:p-8 shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-6">
+            {/* Executive Emerald Liquid Glass Banner */}
+            <div className="rounded-3xl liquid-glass-emerald text-white p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
               <div className="space-y-2 max-w-2xl">
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] font-semibold text-emerald-300">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 border border-white/25 text-[11px] font-semibold text-emerald-100">
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>Step 3 · Product Funds &amp; Handover</span>
                 </div>
                 <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
-                  Purchase &amp; PakWay House Handover
+                  Purchase &amp; {activeHubName} Handover
                 </h1>
-                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                  Send the vendor details and proof to Admin. Once Admin pays the vendor, record the purchase and take the parcel to PakWay House.
+                <p className="text-xs sm:text-sm text-emerald-50/90 leading-relaxed">
+                  Send the vendor details and proof to Admin. Once Admin pays the vendor, record the purchase and deliver the parcel to {activeHubName}.
                 </p>
               </div>
 
-              <div className="rounded-2xl bg-white/10 backdrop-blur-sm border border-white/15 px-5 py-4 text-left md:text-right shrink-0">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+              <div className="rounded-2xl bg-white/15 border border-white/25 px-5 py-4 text-left md:text-right shrink-0">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-100/80">
                   Product &amp; service subtotal
                 </div>
                 <div className="font-mono text-2xl font-bold text-white tabular-nums mt-0.5">
                   ${billBreakdown.subtotalUSD.toFixed(2)} USD
                 </div>
-                <div className="text-xs text-emerald-300 mt-0.5">
+                <div className="text-xs text-emerald-100 mt-0.5">
                   ${billBreakdown.productPriceUSD.toFixed(2)} Item + $
                   {billBreakdown.fixedRiderFeeUSD.toFixed(2)} Rider Fee
                 </div>
@@ -2180,8 +2216,8 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
             </div>
 
             {!activeOrderObj ? (
-              <div className="rounded-3xl bg-white border border-slate-200/85 p-12 text-center shadow-[0_6px_28px_-14px_rgba(15,23,42,0.06)] space-y-3">
-                <div className="w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-200/80 flex items-center justify-center mx-auto">
+              <div className="rounded-3xl liquid-glass-panel p-12 text-center space-y-3">
+                <div className="w-14 h-14 rounded-2xl liquid-glass-orb flex items-center justify-center mx-auto">
                   <Receipt className="w-7 h-7 text-emerald-600" />
                 </div>
                 <div className="font-display text-lg font-bold text-slate-900">
@@ -2196,8 +2232,8 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="rounded-3xl bg-white border border-slate-200/85 p-6 sm:p-8 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.07)] space-y-6">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div className="rounded-3xl liquid-glass-panel p-6 sm:p-8 space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-900/10 pb-4">
                   <div>
                     <span className="font-mono text-xs font-semibold text-emerald-700">
                       Active Order · {orderCustomerName(activeOrderObj)}
@@ -2214,13 +2250,13 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                     </p>
                   </div>
 
-                  <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-200/80 text-xs font-semibold text-emerald-800">
+                  <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-50/90 border border-emerald-200/80 text-xs font-semibold text-emerald-800">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                     <span>{activeOrderObj.status}</span>
                   </span>
                 </div>
 
-                <RiderPurchaseSteps key={activeOrderObj.id} order={activeOrderObj} />
+                <RiderPurchaseSteps key={activeOrderObj.id} order={activeOrderObj} pakwayHouseConfig={pakwayHouseConfig} />
               </div>
             )}
           </motion.section>
@@ -2242,27 +2278,27 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => navigateToRiderPage('city-orders')}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl liquid-glass-btn-secondary text-xs font-semibold cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5 text-emerald-600" />
                 <span>Back to {displayCityName} Orders</span>
               </button>
 
-              <span className="px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200/80 text-xs font-semibold text-emerald-800">
+              <span className="px-3.5 py-1.5 rounded-full liquid-glass-subcard text-xs font-semibold text-emerald-800">
                 Step 4 · {displayCityName} Earnings &amp; Withdrawals
               </span>
             </div>
 
-            <section className="rounded-3xl border border-slate-200/90 bg-gradient-to-br from-white via-white to-emerald-50/60 p-5 sm:p-7 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.07)] space-y-5">
+            <section className="rounded-3xl liquid-glass-panel p-5 sm:p-7 space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-emerald-700">
                     <Wallet className="h-4 w-4" /> Rider balance
                   </div>
                   <h2 className="mt-1 font-display text-xl sm:text-2xl font-extrabold text-slate-900">Earnings &amp; withdrawals</h2>
-                  <p className="mt-1 max-w-2xl text-sm text-slate-600">Your service fee is earned when the parcel is submitted to PakWay House. Each request deducts a 5% withdrawal fee and appears in the Admin Rider Amount Ledger for payout processing.</p>
+                  <p className="mt-1 max-w-2xl text-sm text-slate-600">Your service fee is earned when the parcel is submitted to PakWay House. Each request deducts a 5% withdrawal fee and appears in the Admin Rider Withdrawals ledger with your saved bank account details.</p>
                 </div>
-                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">5% withdrawal fee</span>
+                <span className="rounded-full border border-emerald-200 bg-emerald-50/90 px-3 py-1.5 text-xs font-semibold text-emerald-800">5% withdrawal fee</span>
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -2274,25 +2310,39 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   { label: 'Pending payout', cents: pendingNetCents, note: 'Waiting for Admin to pay' },
                   { label: 'Paid out', cents: paidNetCents, note: 'Admin marked as paid' },
                 ].map((item, index) => (
-                  <div key={item.label} className={`rounded-2xl border p-4 sm:p-5 ${index === 1 ? 'border-emerald-300 bg-emerald-50/80' : 'border-slate-200 bg-white'}`}>
-                    <p className="text-xs font-semibold text-slate-500">{item.label}</p>
-                    <p className="mt-2 font-mono text-2xl font-extrabold tabular-nums text-slate-900">${(item.cents / 100).toFixed(2)}</p>
-                    <p className="mt-1 text-xs text-slate-500">{item.note}</p>
+                  <div key={item.label} className={`rounded-2xl p-4 sm:p-5 ${index === 1 ? 'liquid-glass-emerald text-white' : 'liquid-glass-well'}`}>
+                    <p className={`text-xs font-semibold ${index === 1 ? 'text-emerald-100' : 'text-slate-500'}`}>{item.label}</p>
+                    <p className={`mt-2 font-mono text-2xl font-extrabold tabular-nums ${index === 1 ? 'text-white' : 'text-slate-900'}`}>${(item.cents / 100).toFixed(2)}</p>
+                    <p className={`mt-1 text-xs ${index === 1 ? 'text-emerald-100/90' : 'text-slate-500'}`}>{item.note}</p>
                   </div>
                 ))}
               </div>
             </section>
 
-            <section className="rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-7 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.07)] space-y-5">
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+            <section className="rounded-3xl liquid-glass-panel p-5 sm:p-7 space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-emerald-900/10 pb-4">
                 <div>
                   <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">Payout account</h2>
-                  <p className="mt-1 text-sm text-slate-600">Add the account where PakWay Admin should send your payout. These details are private to you and Admin.</p>
+                  <p className="mt-1 text-sm text-slate-600">Add the bank account where PakWay Admin should send your payout. It is attached automatically to every withdrawal request.</p>
                 </div>
-                <span className={`rounded-full border px-3 py-1 text-xs font-semibold ${savedPayoutAccount ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+                <span className={`rounded-full border px-3 py-1 text-xs font-semibold ${savedPayoutAccount ? 'border-emerald-200 bg-emerald-50/90 text-emerald-800' : 'border-amber-200 bg-amber-50/90 text-amber-800'}`}>
                   {savedPayoutAccount ? 'Account saved' : 'Account required'}
                 </span>
               </div>
+              {savedPayoutAccount && (
+                <div className="rounded-2xl liquid-glass-well p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-xl liquid-glass-orb flex items-center justify-center text-emerald-700 shrink-0">
+                      <Landmark className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="font-bold text-slate-900">{savedPayoutAccount.bankName || 'Bank Account'} · {savedPayoutAccount.accountTitle}</div>
+                      <div className="font-mono text-emerald-800 font-semibold mt-0.5">{savedPayoutAccount.accountNumber}</div>
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold">Active Payout Destination</span>
+                </div>
+              )}
               <form onSubmit={(event) => void handleSavePayoutAccount(event)} className="grid gap-4 md:grid-cols-2">
                 <label className="space-y-1.5 text-xs font-semibold text-slate-700">
                   Bank name
@@ -2302,30 +2352,35 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   Account holder name
                   <input aria-label="Account holder name" className={kycInputClass} maxLength={120} value={payoutAccountDraft.accountTitle} onChange={(event) => setPayoutAccountDraft((old) => ({ ...old, accountTitle: event.target.value }))} placeholder="Name shown on payout account" />
                 </label>
-                <label className="space-y-1.5 text-xs font-semibold text-slate-700">
+                <label className="space-y-1.5 text-xs font-semibold text-slate-700 md:col-span-2">
                   IBAN / account number
                   <input aria-label="IBAN or account number" className={kycInputClass} maxLength={64} value={payoutAccountDraft.accountNumber} onChange={(event) => setPayoutAccountDraft((old) => ({ ...old, accountNumber: event.target.value }))} placeholder="PK00 XXXX 0000 0000 0000 0000" />
                 </label>
-                {payoutAccountError && <p role="alert" className="md:col-span-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{payoutAccountError}</p>}
+                {payoutAccountError && <p role="alert" className="md:col-span-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{payoutAccountError}</p>}
                 <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-3">
                   <p className="text-xs text-slate-500">You can update these details before submitting a payout request.</p>
-                  <button type="submit" disabled={savingPayoutAccount} className="rounded-xl bg-slate-900 px-5 py-3 text-sm font-bold text-white hover:bg-slate-800 disabled:cursor-wait disabled:opacity-60">
+                  <button type="submit" disabled={savingPayoutAccount} className="rounded-2xl liquid-glass-btn-primary px-5 py-3 text-sm font-bold text-white disabled:cursor-wait disabled:opacity-60 cursor-pointer">
                     {savingPayoutAccount ? 'Saving account…' : savedPayoutAccount ? 'Update payout account' : 'Save payout account'}
                   </button>
                 </div>
               </form>
             </section>
 
-            <section className="rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-7 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.07)] space-y-4">
-              <div className="flex flex-wrap items-end justify-between gap-2 border-b border-slate-100 pb-4">
+            <section className="rounded-3xl liquid-glass-panel p-5 sm:p-7 space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-2 border-b border-emerald-900/10 pb-4">
                 <div>
                   <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">Ready to withdraw</h2>
                   <p className="mt-1 text-sm text-slate-600">Choose an earned order. The amount shown on the button is your payout after the 5% fee.</p>
                 </div>
-                <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{eligibleOrders.length} available</span>
+                <span className="rounded-full liquid-glass-well px-3 py-1 text-xs font-semibold text-slate-700">{eligibleOrders.length} available</span>
               </div>
+              {eligibleOrders.length > 0 && !savedPayoutAccount && (
+                <div className="rounded-2xl border border-amber-200/90 bg-amber-50/90 px-4 py-3 text-xs sm:text-sm font-medium text-amber-900">
+                  Save your bank payout account details above first to enable withdrawal requests.
+                </div>
+              )}
               {eligibleOrders.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 px-5 py-8 text-center">
+                <div className="rounded-2xl liquid-glass-well border-dashed border-emerald-900/20 px-5 py-8 text-center">
                   <p className="font-semibold text-slate-800">No earnings ready to withdraw yet</p>
                   <p className="mt-1 text-sm text-slate-500">Earnings become available after you hand over a parcel to PakWay House.</p>
                 </div>
@@ -2336,28 +2391,43 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                     const fee = Math.round(gross / 20);
                     const net = gross - fee;
                     return (
-                      <article key={order.id} className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5">
+                      <article key={order.id} className="rounded-3xl liquid-glass-card p-5 flex flex-col justify-between gap-4">
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div className="min-w-0">
                             <p className="text-xs font-semibold text-emerald-700">{orderCustomerName(order)} · {order.targetMarket}</p>
                             <h3 className="mt-1 break-words font-bold text-slate-900">{order.title}</h3>
                             <p className="mt-1 text-xs text-slate-500">PakWay House handover complete</p>
                           </div>
-                          <span className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-semibold text-emerald-800">Available</span>
+                          <span className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50/90 px-3 py-1 text-[11px] font-semibold text-emerald-800">Available</span>
                         </div>
-                        <div className="my-4 grid grid-cols-3 gap-2 rounded-xl bg-white p-3 text-xs">
+                        <div className="grid grid-cols-3 gap-2 rounded-2xl liquid-glass-well p-3 text-xs tabular-nums">
                           <div><p className="text-slate-500">Earned</p><p className="mt-1 font-mono font-bold text-slate-900">${(gross / 100).toFixed(2)}</p></div>
                           <div><p className="text-slate-500">5% fee</p><p className="mt-1 font-mono font-bold text-rose-700">−${(fee / 100).toFixed(2)}</p></div>
                           <div><p className="text-slate-500">You receive</p><p className="mt-1 font-mono font-bold text-emerald-800">${(net / 100).toFixed(2)}</p></div>
                         </div>
-                        <button type="button" disabled={Boolean(withdrawing) || !savedPayoutAccount} className="w-full rounded-xl bg-emerald-800 px-4 py-3 text-sm font-bold text-white transition hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-60"
+                        <button
+                          type="button"
+                          disabled={Boolean(withdrawing) || !savedPayoutAccount}
+                          className={`w-full rounded-2xl liquid-glass-btn-primary px-4 py-3 text-sm font-bold text-white disabled:opacity-60 ${withdrawing === order.id ? 'disabled:cursor-wait' : 'disabled:cursor-not-allowed'} cursor-pointer`}
                           onClick={async () => {
                             setWithdrawing(order.id);
                             try {
                               await requestOrderWithdrawal(order);
                               triggerToast('Payout request saved. It is now in your withdrawal history.');
-                            } catch {
-                              triggerToast('Payout request could not be saved. Refresh your earnings and try again.');
+                            } catch (error) {
+                              let message = error instanceof Error ? error.message : 'Payout request could not be saved. Refresh your earnings and try again.';
+                              try {
+                                const parsed = JSON.parse(message) as { error?: string };
+                                if (typeof parsed.error === 'string' && parsed.error.trim()) {
+                                  message = parsed.error;
+                                }
+                              } catch {
+                                // Keep plain error message.
+                              }
+                              if (/permission/i.test(message)) {
+                                message = 'Permission denied while submitting withdrawal request. Ensure your KYC is verified and try again.';
+                              }
+                              triggerToast(message);
                             } finally { setWithdrawing(null); }
                           }}>
                           {withdrawing === order.id ? 'Submitting request…' : !savedPayoutAccount ? 'Save payout account first' : `Request payout · $${(net / 100).toFixed(2)}`}
@@ -2369,51 +2439,74 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               )}
             </section>
 
-            <section className="rounded-3xl border border-slate-200/90 bg-white p-5 sm:p-7 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.07)] space-y-4">
-              <div className="flex flex-wrap items-end justify-between gap-2 border-b border-slate-100 pb-4">
+            <section className="rounded-3xl liquid-glass-panel p-5 sm:p-7 space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-2 border-b border-emerald-900/10 pb-4">
                 <div>
                   <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">Withdrawal history</h2>
-                  <p className="mt-1 text-sm text-slate-600">Payout requests are recorded per order and cannot be submitted twice.</p>
+                  <p className="mt-1 text-sm text-slate-600">Payout requests include the destination bank account and cannot be submitted twice.</p>
                 </div>
-                <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">{withdrawalHistory.length} requests</span>
+                <span className="rounded-full liquid-glass-well px-3 py-1 text-xs font-semibold text-slate-700">{withdrawalHistory.length} requests</span>
               </div>
               {withdrawalHistory.length === 0 ? (
-                <p className="rounded-2xl bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">Your payout requests will appear here.</p>
-              ) : withdrawalHistory.map((order) => (
-                <div key={order.id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-4">
-                  <div className="min-w-0">
-                    <p className="break-words font-semibold text-slate-900">{orderCustomerName(order)} · {order.title}</p>
-                    <p className="mt-1 text-xs text-slate-600">Earned ${(order.withdrawal!.grossCents / 100).toFixed(2)} · fee ${(order.withdrawal!.feeCents / 100).toFixed(2)}</p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <strong className="font-mono text-emerald-800">${(order.withdrawal!.netCents / 100).toFixed(2)}</strong>
-                    <span className={`rounded-full border bg-white px-3 py-1 text-xs font-semibold ${order.withdrawal!.status === 'Paid' ? 'border-emerald-300 text-emerald-800' : 'border-amber-300 text-amber-800'}`}>{order.withdrawal!.status}</span>
-                  </div>
+                <p className="rounded-2xl liquid-glass-well px-4 py-6 text-center text-sm text-slate-500">Your payout requests will appear here.</p>
+              ) : (
+                <div className="space-y-3">
+                  {withdrawalHistory.map((order) => {
+                    const matchedWithdrawal = riderWithdrawalRequests.find((w) => w.orderId === order.id);
+                    const acct = matchedWithdrawal?.payoutAccount ?? savedPayoutAccount;
+                    return (
+                      <div key={order.id} className="grid gap-3 rounded-2xl liquid-glass-well p-4 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center border border-emerald-200/70">
+                        <div className="min-w-0 space-y-1">
+                          <p className="break-words font-semibold text-slate-900">{orderCustomerName(order)} · {order.title}</p>
+                          <p className="text-xs text-slate-600 tabular-nums">Earned ${(order.withdrawal!.grossCents / 100).toFixed(2)} · 5% fee −${(order.withdrawal!.feeCents / 100).toFixed(2)}</p>
+                          {acct && (
+                            <p className="text-[11px] font-medium text-emerald-800 font-mono truncate">
+                              {acct.bankName || 'Bank'} · {acct.accountTitle} · {acct.accountNumber}
+                            </p>
+                          )}
+                        </div>
+                        <div className="sm:text-right tabular-nums">
+                          <p className="text-[11px] text-slate-500">Net payout</p>
+                          <strong className="font-mono text-base text-emerald-800">${(order.withdrawal!.netCents / 100).toFixed(2)}</strong>
+                        </div>
+                        <span className={`w-fit rounded-full border bg-white/95 px-3 py-1 text-xs font-semibold whitespace-nowrap ${order.withdrawal!.status === 'Paid' ? 'border-emerald-300 text-emerald-800' : 'border-amber-300 text-amber-800'}`}>{order.withdrawal!.status}</span>
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
+              )}
             </section>
 
-            <section className="rounded-3xl bg-white border border-slate-200/85 shadow-[0_6px_28px_-14px_rgba(15,23,42,0.07)] overflow-hidden">
-              <div className="p-5 sm:p-7 border-b border-slate-100">
+            <section className="rounded-3xl liquid-glass-panel overflow-hidden">
+              <div className="p-5 sm:p-7 border-b border-emerald-900/10">
                 <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900">Completed order history</h2>
-                <p className="mt-1 text-sm text-slate-500">Rider earnings are the service fee. Product cost is paid separately to the vendor.</p>
+                <p className="mt-1 text-sm text-slate-500">Rider earnings are the service fee credited after handover. Product cost is paid separately to the vendor.</p>
               </div>
               <div className="space-y-3 p-4 sm:p-6">
                 {completedRiderOrders.length === 0 ? (
-                  <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center text-sm text-slate-500">Completed Rider orders will appear here after PakWay House handover.</div>
-                ) : completedRiderOrders.map((order) => (
-                  <article key={order.id} className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center sm:p-5">
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-emerald-700">{orderCustomerName(order)} · {order.targetMarket}</p>
-                      <h3 className="mt-1 break-words font-bold text-slate-900">{order.title}</h3>
-                      <p className="mt-1 text-xs text-slate-500">{order.status}</p>
-                    </div>
-                    <div className="sm:text-right"><p className="text-xs text-slate-500">Your service fee</p><p className="mt-1 font-mono font-bold text-slate-900">${(serviceCents(order) / 100).toFixed(2)}</p></div>
-                    <span className={`w-fit rounded-full border px-3 py-1 text-xs font-semibold ${order.withdrawal?.status === 'Paid' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : order.withdrawal ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
-                      {order.withdrawal ? `Payout ${order.withdrawal.status}` : 'Ready to withdraw'}
-                    </span>
-                  </article>
-                ))}
+                  <div className="rounded-2xl liquid-glass-well border-dashed border-emerald-900/20 p-8 text-center text-sm text-slate-500">Completed Rider orders will appear here after PakWay House handover.</div>
+                ) : completedRiderOrders.map((order) => {
+                  const matchedWithdrawal = riderWithdrawalRequests.find((w) => w.orderId === order.id);
+                  const acct = matchedWithdrawal?.payoutAccount ?? savedPayoutAccount;
+                  return (
+                    <article key={order.id} className="grid gap-3 rounded-2xl liquid-glass-subcard p-4 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center sm:p-5">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-emerald-700">{orderCustomerName(order)} · {order.targetMarket}</p>
+                        <h3 className="mt-1 break-words font-bold text-slate-900">{order.title}</h3>
+                        <p className="mt-1 text-xs text-slate-500">{order.status}</p>
+                        {order.withdrawal && acct && (
+                          <p className="mt-1 text-[11px] font-mono text-emerald-800 truncate">
+                            {acct.bankName || 'Bank'} · {acct.accountNumber}
+                          </p>
+                        )}
+                      </div>
+                      <div className="sm:text-right tabular-nums"><p className="text-xs text-slate-500">Your service fee</p><p className="mt-1 font-mono font-bold text-slate-900">${(serviceCents(order) / 100).toFixed(2)}</p></div>
+                      <span className={`w-fit rounded-full border px-3 py-1 text-xs font-semibold whitespace-nowrap ${order.withdrawal?.status === 'Paid' ? 'border-emerald-200 bg-emerald-50/90 text-emerald-800' : order.withdrawal ? 'border-amber-200 bg-amber-50/90 text-amber-800' : 'border-emerald-200 bg-emerald-50/90 text-emerald-800'}`}>
+                        {order.withdrawal ? `Payout ${order.withdrawal.status}` : 'Ready to withdraw'}
+                      </span>
+                    </article>
+                  );
+                })}
               </div>
             </section>
 
@@ -2429,35 +2522,35 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
             className="space-y-6"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <button type="button" onClick={() => navigateToRiderPage('city-orders')} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50">
+              <button type="button" onClick={() => navigateToRiderPage('city-orders')} className="inline-flex items-center gap-2 rounded-2xl liquid-glass-btn-secondary px-4 py-2 text-xs font-semibold cursor-pointer">
                 <ArrowLeft className="h-3.5 w-3.5 text-emerald-600" /> Back to {displayCityName} Orders
               </button>
-              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">Step 5 · Rider Profile &amp; KYC</span>
+              <span className="rounded-full liquid-glass-subcard px-3.5 py-1.5 text-xs font-semibold text-emerald-800">Step 5 · Rider Profile &amp; KYC</span>
             </div>
 
             {renderRiderKycFormCard(true)}
-            <div className="rounded-3xl border border-slate-200/85 bg-white p-6 shadow-2xs sm:p-7">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
+            <div className="rounded-3xl liquid-glass-panel p-6 sm:p-7">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-900/10 pb-4">
                 <div>
                   <h2 className="font-display text-lg font-bold text-slate-900">Verified KYC Documents ({riderDisplayName})</h2>
                   <p className="mt-0.5 text-xs text-slate-500">PakWay identity verification for {displayCityName} Hub</p>
                 </div>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/90 px-3 py-1.5 text-xs font-semibold text-emerald-800">
                   <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" /> {rider.kycStatus}
                 </span>
               </div>
               <div className="mt-5 grid grid-cols-1 gap-4 text-xs sm:grid-cols-3">
-                <div className="space-y-1 rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4">
+                <div className="space-y-1 rounded-2xl liquid-glass-well p-4">
                   <div className="text-[11px] font-semibold uppercase text-slate-500">NADRA Smart CNIC (Front)</div>
                   <div className="truncate font-mono font-bold text-slate-900">{rider.cnicFrontUrl || 'Not uploaded yet'}</div>
                   <div className="text-slate-500">{rider.cnicNumber ? `CNIC: ${rider.cnicNumber}` : 'CNIC Recorded'}</div>
                 </div>
-                <div className="space-y-1 rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4">
+                <div className="space-y-1 rounded-2xl liquid-glass-well p-4">
                   <div className="text-[11px] font-semibold uppercase text-slate-500">NADRA Smart CNIC (Back)</div>
                   <div className="truncate font-mono font-bold text-slate-900">{rider.cnicBackUrl || 'Not uploaded yet'}</div>
                   <div className="truncate text-slate-500">{rider.homeAddress || `Hub: ${displayCityName}`}</div>
                 </div>
-                <div className="space-y-1 rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4">
+                <div className="space-y-1 rounded-2xl liquid-glass-well p-4">
                   <div className="text-[11px] font-semibold uppercase text-slate-500">Driving License</div>
                   <div className="truncate font-mono font-bold text-slate-900">{rider.licenseUrl || 'Not uploaded yet'}</div>
                   <div className="text-slate-500">{rider.vehicleModel ? `${rider.vehicleModel}${rider.registrationPlate ? ` (${rider.registrationPlate})` : ''}` : `Vehicle: ${rider.vehicleType}`}</div>
@@ -2479,23 +2572,23 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={() => setInspectedOrderId(null)}
-            className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-md p-4 sm:p-6 flex items-center justify-center"
+            className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm p-4 sm:p-6 flex items-center justify-center"
           >
             <motion.div
               initial={{ scale: 0.96, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.96, opacity: 0 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-6xl max-h-[94dvh] flex flex-col rounded-3xl bg-white border border-emerald-500/30 shadow-2xl overflow-hidden"
+              className="w-full max-w-6xl max-h-[94dvh] flex flex-col rounded-3xl liquid-glass-panel border-emerald-200/90 shadow-2xl overflow-hidden"
             >
               {/* Modal Top Header */}
-              <div className="px-6 py-4 bg-gradient-to-r from-emerald-950 via-emerald-900 to-teal-900 text-white flex items-center justify-between gap-4 shrink-0">
+              <div className="px-6 py-4 liquid-glass-emerald text-white flex items-center justify-between gap-4 shrink-0">
                 <div className="flex items-center gap-3 min-w-0">
-                  <span title={orderCustomerName(inspectedRiderOrder)} className="px-3 py-1 rounded-xl bg-emerald-500/20 border border-emerald-400/40 font-mono text-xs font-extrabold text-emerald-200 shrink-0 max-w-[45%] truncate">
+                  <span title={orderCustomerName(inspectedRiderOrder)} className="px-3 py-1 rounded-xl bg-white/15 border border-white/25 font-mono text-xs font-extrabold text-white shrink-0 max-w-[45%] truncate">
                     {orderCustomerName(inspectedRiderOrder)}
                   </span>
                   <div className="min-w-0">
-                    <div className="text-[10px] font-extrabold uppercase tracking-widest text-emerald-300">
+                    <div className="text-[10px] font-extrabold uppercase tracking-widest text-emerald-200">
                       Customer Sourcing Order Detail · Rider Portal
                     </div>
                     <h3 className="font-display text-base sm:text-lg font-extrabold text-white truncate">
@@ -2505,15 +2598,15 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2.5 shrink-0">
-                  <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] font-bold text-emerald-100">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
+                  <span className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 border border-white/20 text-[11px] font-bold text-emerald-50">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-200" />
                     <span>Customer Delivery Address Hidden</span>
                   </span>
                   <button
                     type="button"
                     onClick={() => setInspectedOrderId(null)}
                     aria-label="Close Order Detail Modal"
-                    className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                    className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white cursor-pointer transition-colors"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -2521,7 +2614,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               </div>
 
               {/* Modal Scrollable Body */}
-              <div className="p-5 sm:p-6 overflow-y-auto flex-1 space-y-5 bg-slate-100/75">
+              <div className="p-5 sm:p-6 overflow-y-auto flex-1 space-y-5 bg-emerald-50/40">
                 {(() => {
                   const productList = getSourceRequestItems(inspectedRiderOrder);
 
@@ -2545,11 +2638,11 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   const modalRiderTotalUSD = getRiderPayoutUSD(inspectedRiderOrder, modalProdUSD, modalAutoTier.riderFeeUSD);
 
                   return (
-                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
                       {/* LEFT 7 COLS: STRUCTURED CUSTOMER REQUESTED PRODUCT SPECIFICATION CARDS */}
-                      <div className="lg:col-span-7 rounded-3xl bg-white border border-emerald-500/25 p-4 sm:p-6 space-y-4 min-w-0 shadow-sm">
+                      <div className="lg:col-span-7 rounded-3xl liquid-glass-card p-5 sm:p-6 space-y-4 min-w-0">
                         <div className="space-y-4">
-                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-900/10 pb-3">
                             <div className="flex items-center gap-2">
                               <ShoppingBag className="w-4 h-4 text-emerald-600 shrink-0" />
                               <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-950">
@@ -2561,166 +2654,192 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                                 )
                               </span>
                             </div>
-                            <span className="px-2.5 py-0.5 rounded-lg bg-emerald-100 border border-emerald-300 text-[11px] font-extrabold text-emerald-900 whitespace-nowrap">
+                            <span className="px-3 py-1 rounded-full bg-emerald-100/90 border border-emerald-300/80 text-[11px] font-extrabold text-emerald-900 whitespace-nowrap">
                               Total Qty: {inspectedRiderOrder.quantity} ·{' '}
                               {inspectedRiderOrder.targetMarket}
                             </span>
                           </div>
 
                           <div className="space-y-4">
-                            {productList.map((item, i) => (
-                              <div
-                                key={item.id || i}
-                                className="p-4 rounded-2xl bg-slate-50/95 border border-slate-200/90 space-y-3"
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
-                                  <div className="flex items-center gap-2">
-                                    <span className="w-6 h-6 rounded-lg bg-emerald-700 text-white font-mono text-xs font-bold flex items-center justify-center">
-                                      #{i + 1}
-                                    </span>
-                                    <span className="font-display text-sm font-extrabold text-slate-900">
-                                      Product #{i + 1} Specification
-                                    </span>
-                                  </div>
-                                  <span className="px-2.5 py-0.5 rounded-lg bg-white border border-slate-200 font-mono text-[11px] font-bold text-slate-700 whitespace-nowrap">
-                                    {item.priceKnown && typeof item.estimatedPriceUSD === 'number'
-                                      ? `Customer Price Idea: $${formatSourceRequestPrice(item.estimatedPriceUSD)} USD`
-                                      : 'Price Open · Rider Sets Product Price Final'}
-                                  </span>
-                                </div>
-
-                                {/* Clean 2x2 Aligned Form Grid */}
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                  <div className="p-2.5 rounded-xl bg-white border border-slate-200/80">
-                                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-                                      Product Type
-                                    </div>
-                                    <div className="text-xs sm:text-sm font-extrabold text-emerald-900 mt-0.5">
-                                      {item.productType || 'Sourcing Product'}
-                                    </div>
-                                  </div>
-
-                                  <div className="p-2.5 rounded-xl bg-white border border-slate-200/80">
-                                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-                                      Product Name
-                                    </div>
-                                    <div className="text-xs sm:text-sm font-extrabold text-slate-900 mt-0.5">
-                                      {item.title}
-                                    </div>
-                                  </div>
-
-                                  <div className="p-2.5 rounded-xl bg-white border border-slate-200/80">
-                                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-                                      Target Market / City
-                                    </div>
-                                    <div className="text-xs sm:text-sm font-extrabold text-emerald-800 mt-0.5 flex items-center gap-1">
-                                      <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                                      <span>
-                                        {item.targetMarket ||
-                                          inspectedRiderOrder.targetMarket ||
-                                          'Lahore'}
+                            {productList.map((item, i) => {
+                              const safeUrl = sanitizeSafeHttpUrl(item.productUrl);
+                              return (
+                                <div
+                                  key={item.id || i}
+                                  className="p-4 sm:p-5 rounded-3xl liquid-glass-well space-y-3"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-900/10 pb-2.5">
+                                    <div className="flex items-center gap-2">
+                                      <span className="w-6 h-6 rounded-lg bg-emerald-700 text-white font-mono text-xs font-bold flex items-center justify-center">
+                                        #{i + 1}
+                                      </span>
+                                      <span className="font-display text-sm font-extrabold text-slate-900">
+                                        Product #{i + 1} Specification
                                       </span>
                                     </div>
+                                    <span className="px-2.5 py-0.5 rounded-full bg-white/95 border border-emerald-900/10 font-mono text-[11px] font-bold text-slate-700 whitespace-nowrap">
+                                      {item.priceKnown && typeof item.estimatedPriceUSD === 'number'
+                                        ? `Customer Price Idea: $${formatSourceRequestPrice(item.estimatedPriceUSD)} USD`
+                                        : 'Price Open · Rider Sets Product Price Final'}
+                                    </span>
                                   </div>
 
-                                  <div className="p-2.5 rounded-xl bg-white border border-slate-200/80">
-                                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-                                      Requested Quantity
-                                    </div>
-                                    <div className="font-mono text-xs sm:text-sm font-extrabold text-slate-900 mt-0.5">
-                                      {item.quantity || 1}{' '}
-                                      {(item.quantity || 1) === 1
-                                        ? 'Unit'
-                                        : 'Units'}
-                                    </div>
-                                  </div>
-                                </div>
-
-                                {/* Proper Product Detail & Specifications Box */}
-                                <div className="p-3 rounded-xl bg-white border border-slate-200/80 space-y-1">
-                                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-                                    Buyer notes
-                                  </div>
-                                  <p className="text-xs sm:text-sm font-semibold text-slate-800 leading-relaxed">
-                                    {item.details}
-                                  </p>
-                                </div>
-
-                                {/* Attached Source Product Image (Click to Open Full Image) */}
-                                {item.sourceImage ? (
-                                  <div
-                                    onClick={() =>
-                                      setPreviewImageModal({
-                                        title: `Product #${i + 1}: ${item.title} (${item.productType || 'Product'})`,
-                                        fileName: item.sourceImage!.name,
-                                        dataUrl: item.sourceImage!.dataUrl,
-                                      })
-                                    }
-                                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-2xl bg-emerald-50/90 hover:bg-emerald-100/80 border border-emerald-300 cursor-pointer transition-all group"
-                                  >
-                                    <div className="flex items-center gap-3 min-w-0">
-                                      {item.sourceImage.dataUrl ? (
-                                        <img
-                                          src={item.sourceImage.dataUrl}
-                                          alt={item.sourceImage.name}
-                                          className="w-14 h-14 rounded-xl object-cover border-2 border-emerald-400 group-hover:scale-105 transition-transform shrink-0"
-                                        />
-                                      ) : (
-                                        <div className="w-14 h-14 rounded-xl bg-emerald-100 flex items-center justify-center text-emerald-700 shrink-0">
-                                          <ImageIcon className="w-6 h-6" />
-                                        </div>
-                                      )}
-                                      <div className="min-w-0">
-                                        <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
-                                          Attached Source Product Image
-                                        </div>
-                                        <div className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
-                                          {item.sourceImage.name}
-                                        </div>
-                                        <div className="text-[11px] font-bold text-emerald-700">
-                                          Click Here to Open Full-Size Image Preview
-                                        </div>
+                                  {/* Clean 2x2 Aligned Form Grid */}
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                    <div className="p-3 rounded-2xl bg-white/90 border border-emerald-900/10">
+                                      <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                                        Product Type
+                                      </div>
+                                      <div className="text-xs sm:text-sm font-extrabold text-emerald-900 mt-0.5">
+                                        {item.productType || 'Sourcing Product'}
                                       </div>
                                     </div>
 
-                                    <button
-                                      type="button"
-                                      className="px-3.5 py-2 rounded-xl bg-emerald-600 group-hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs whitespace-nowrap"
+                                    <div className="p-3 rounded-2xl bg-white/90 border border-emerald-900/10">
+                                      <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                                        Product Name
+                                      </div>
+                                      <div className="text-xs sm:text-sm font-extrabold text-slate-900 mt-0.5">
+                                        {item.title}
+                                      </div>
+                                    </div>
+
+                                    <div className="p-3 rounded-2xl bg-white/90 border border-emerald-900/10">
+                                      <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                                        Target Market / City
+                                      </div>
+                                      <div className="text-xs sm:text-sm font-extrabold text-emerald-800 mt-0.5 flex items-center gap-1">
+                                        <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                        <span>
+                                          {item.targetMarket ||
+                                            inspectedRiderOrder.targetMarket ||
+                                            'Lahore'}
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    <div className="p-3 rounded-2xl bg-white/90 border border-emerald-900/10">
+                                      <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                                        Requested Quantity
+                                      </div>
+                                      <div className="font-mono text-xs sm:text-sm font-extrabold text-slate-900 mt-0.5">
+                                        {item.quantity || 1}{' '}
+                                        {(item.quantity || 1) === 1
+                                          ? 'Unit'
+                                          : 'Units'}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {safeUrl && (
+                                    <div className="p-3 rounded-2xl bg-white/95 border border-emerald-200/80 flex flex-wrap items-center justify-between gap-2">
+                                      <div className="min-w-0 flex-1">
+                                        <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700">
+                                          Source Product URL Link
+                                        </div>
+                                        <div className="text-xs font-medium text-slate-700 truncate mt-0.5">
+                                          {safeUrl}
+                                        </div>
+                                      </div>
+                                      <a
+                                        href={safeUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold text-emerald-800 inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                                      >
+                                        <Link2 className="w-3.5 h-3.5" />
+                                        <span>Open Link</span>
+                                        <ExternalLink className="w-3 h-3" />
+                                      </a>
+                                    </div>
+                                  )}
+
+                                  {/* Proper Product Detail & Specifications Box */}
+                                  <div className="p-3 rounded-2xl bg-white/90 border border-emerald-900/10 space-y-1">
+                                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                                      Buyer notes
+                                    </div>
+                                    <p className="text-xs sm:text-sm font-semibold text-slate-800 leading-relaxed">
+                                      {item.details}
+                                    </p>
+                                  </div>
+
+                                  {/* Attached Source Product Image (Click to Open Full Image) */}
+                                  {item.sourceImage ? (
+                                    <div
+                                      onClick={() =>
+                                        setPreviewImageModal({
+                                          title: `Product #${i + 1}: ${item.title} (${item.productType || 'Product'})`,
+                                          fileName: item.sourceImage!.name,
+                                          dataUrl: item.sourceImage!.dataUrl,
+                                        })
+                                      }
+                                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl bg-emerald-50/90 hover:bg-emerald-100/80 border border-emerald-300/80 cursor-pointer transition-all group"
                                     >
-                                      <Eye className="w-3.5 h-3.5" />
-                                      <span>Click to Open Image</span>
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <div className="px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-500 flex items-center justify-between">
-                                    <span>Attached Source Product Image:</span>
-                                    <span>No Reference Image Attached (Optional)</span>
-                                  </div>
-                                )}
-                              </div>
-                            ))}
+                                      <div className="flex items-center gap-3 min-w-0">
+                                        {item.sourceImage.dataUrl ? (
+                                          <img
+                                            src={item.sourceImage.dataUrl}
+                                            alt={item.sourceImage.name}
+                                            className="w-14 h-14 rounded-xl object-cover border-2 border-emerald-400 group-hover:scale-105 transition-transform shrink-0"
+                                          />
+                                        ) : (
+                                          <div className="w-14 h-14 rounded-xl bg-emerald-100 flex items-center justify-center text-emerald-700 shrink-0">
+                                            <ImageIcon className="w-6 h-6" />
+                                          </div>
+                                        )}
+                                        <div className="min-w-0 space-y-0.5">
+                                          <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
+                                            Attached Source Product Image
+                                          </div>
+                                          <div className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                                            {item.sourceImage.name}
+                                          </div>
+                                          <div className="text-[11px] font-bold text-emerald-700">
+                                            Click Here to Open Full-Size Image Preview
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      <button
+                                        type="button"
+                                        className="px-4 py-2 rounded-xl liquid-glass-btn-primary text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+                                      >
+                                        <Eye className="w-3.5 h-3.5" />
+                                        <span>Open Image</span>
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <div className="px-3.5 py-2.5 rounded-2xl bg-white/90 border border-emerald-900/10 text-xs font-semibold text-slate-500 flex items-center justify-between">
+                                      <span>Attached Source Product Image:</span>
+                                      <span>No Reference Image Attached (Optional)</span>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
                       </div>
 
                       {/* RIGHT 5 COLS: RIDER SERVICE FEE TIER + PRODUCT PRICE FINAL CARD (NO CUSTOMER ADDRESS!) */}
-                      <div className="lg:col-span-5 rounded-3xl bg-white border border-emerald-500/25 p-4 sm:p-6 space-y-4 min-w-0 shadow-sm">
+                      <div className="lg:col-span-5 rounded-3xl liquid-glass-card p-5 sm:p-6 space-y-4 min-w-0">
                         <div className="space-y-4">
-                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-900/10 pb-3">
                             <div className="flex items-center gap-2">
                               <DollarSign className="w-4 h-4 text-emerald-600 shrink-0" />
                               <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-950">
                                 Pricing &amp; service fee
                               </span>
                             </div>
-                            <span className="px-2.5 py-0.5 rounded-lg bg-emerald-100 border border-emerald-300 text-[11px] font-extrabold text-emerald-900 whitespace-nowrap">
+                            <span className="px-3 py-0.5 rounded-full bg-emerald-100/90 border border-emerald-300/80 text-[11px] font-extrabold text-emerald-900 whitespace-nowrap">
                               {inspectedRiderOrder.buyerCountry || 'Overseas Buyer'}
                             </span>
                           </div>
 
                           {/* Order Overview Grid (No Street Address or Phone!) */}
                           <div className="grid grid-cols-2 gap-2.5">
-                            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/90">
+                            <div className="p-3 rounded-2xl liquid-glass-well">
                               <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
                                 Customer Name
                               </div>
@@ -2729,7 +2848,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                               </div>
                             </div>
 
-                            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/90">
+                            <div className="p-3 rounded-2xl liquid-glass-well">
                               <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
                                 Sourcing Market
                               </div>
@@ -2741,10 +2860,10 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
 
                           {/* Auto-Applied Rider Service Fee Tier Box */}
                           <div
-                            className={`p-3.5 rounded-2xl border-2 space-y-1 ${
+                            className={`p-3.5 rounded-2xl border space-y-1 ${
                               modalAutoTier.tier === 'extra-full-day'
-                                ? 'bg-amber-50/90 border-amber-400 text-amber-950'
-                                : 'bg-emerald-50/90 border-emerald-500 text-emerald-950'
+                                ? 'bg-amber-50/90 border-amber-300 text-amber-950'
+                                : 'bg-emerald-50/90 border-emerald-300 text-emerald-950'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
@@ -2764,21 +2883,21 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                           </div>
 
                           {/* Product Price Final (Locked once set) OR Buy & Handover to Cargo Submit inside Modal */}
-                          {!inspectedRiderOrder.assignedRiderUid ? <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-600">Claim this request to discuss the price with the buyer.</p> : hasCustomerPaidForOrder(inspectedRiderOrder) ? (
-                            <RiderPurchaseSteps key={inspectedRiderOrder.id} order={inspectedRiderOrder} />
+                          {!inspectedRiderOrder.assignedRiderUid ? <p className="rounded-2xl liquid-glass-well p-4 text-sm text-slate-600">Claim this request to discuss the price with the buyer.</p> : hasCustomerPaidForOrder(inspectedRiderOrder) ? (
+                            <RiderPurchaseSteps key={inspectedRiderOrder.id} order={inspectedRiderOrder} pakwayHouseConfig={pakwayHouseConfig} />
                           ) : isRiderProductPriceLocked(inspectedRiderOrder) ? (
-                            <div className="p-4 rounded-2xl bg-emerald-50/90 border-2 border-emerald-500/40 space-y-3">
+                            <div className="p-4 rounded-2xl bg-emerald-50/90 border border-emerald-300 space-y-3">
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
                                   <Lock className="w-3.5 h-3.5 text-emerald-700" />
                                   <span>Product Price Final Locked</span>
                                 </span>
-                                <span className="px-2 py-0.5 rounded-md bg-emerald-700 text-white text-[10px] font-extrabold uppercase">
+                                <span className="px-2.5 py-0.5 rounded-full bg-emerald-700 text-white text-[10px] font-extrabold uppercase">
                                   Not Editable
                                 </span>
                               </div>
 
-                              <div className="p-3 rounded-xl bg-white border border-emerald-300 flex items-center justify-between">
+                              <div className="p-3 rounded-xl bg-white/95 border border-emerald-300 flex items-center justify-between">
                                 <span className="text-xs font-bold text-slate-700">
                                   Locked Product Price:
                                 </span>
@@ -2787,7 +2906,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                                 </span>
                               </div>
 
-                              <div className="w-full py-2.5 px-4 rounded-xl bg-emerald-800 text-white font-display text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 select-none opacity-95">
+                              <div className="w-full py-2.5 px-4 rounded-xl liquid-glass-emerald text-white font-display text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 select-none">
                                 <Lock className="w-4 h-4 shrink-0" />
                                 <span>
                                   Product Price Final Locked ($
@@ -2796,7 +2915,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                               </div>
                             </div>
                           ) : (
-                            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-3">
+                            <div className="p-4 rounded-2xl liquid-glass-well space-y-3">
                               <div className="flex items-center justify-between gap-2">
                                 <label
                                   htmlFor="modal-rider-product-price-final"
@@ -2824,11 +2943,11 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                                       [inspectedRiderOrder.id]: e.target.value,
                                     }))
                                   }
-                                  className="w-full pl-14 pr-3 py-2.5 rounded-xl bg-white border-2 border-emerald-500/40 focus:border-emerald-600 font-mono text-base font-extrabold text-slate-900 outline-none"
+                                  className="w-full pl-14 pr-3 py-2.5 rounded-2xl bg-white/95 border border-emerald-500/40 focus:border-emerald-600 font-mono text-base font-extrabold text-slate-900 outline-none"
                                 />
                               </div>
 
-                              <div className="pt-2 border-t border-slate-200/80 space-y-1.5 text-xs">
+                              <div className="pt-2 border-t border-emerald-900/10 space-y-1.5 text-xs">
                                 <div className="flex justify-between text-slate-600">
                                   <span>Shop Product Price Final:</span>
                                   <span className="font-mono font-bold text-slate-900">
@@ -2841,7 +2960,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                                     +${modalAutoTier.riderFeeUSD.toFixed(2)} USD
                                   </span>
                                 </div>
-                                <div className="flex justify-between pt-1.5 border-t border-slate-200 font-extrabold text-slate-900">
+                                <div className="flex justify-between pt-1.5 border-t border-emerald-900/10 font-extrabold text-slate-900">
                                   <span>Your Total Rider Payout:</span>
                                   <span className="font-mono text-emerald-800">
                                     ${modalRiderTotalUSD.toFixed(2)} USD (PKR{' '}
@@ -2861,7 +2980,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                                     inspectedRiderOrder
                                   )
                                 }
-                                className="w-full py-2.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white font-display text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs"
+                                className="w-full py-3 px-4 rounded-2xl liquid-glass-btn-primary text-white font-display text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
                               >
                                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                                 <span>Lock Product Price Final</span>
@@ -2870,7 +2989,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                           )}
 
                           {/* Privacy Shield Card */}
-                          <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200 text-[11px] font-semibold text-emerald-950 flex items-start gap-2">
+                          <div className="p-3.5 rounded-2xl bg-emerald-50/85 border border-emerald-200/80 text-[11px] font-semibold text-emerald-950 flex items-start gap-2">
                             <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                             <span>
                               Customer delivery address is strictly confidential
@@ -2887,11 +3006,11 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
               </div>
 
               {/* Modal Fixed Footer */}
-              <div className="px-6 py-4 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="px-6 py-4 bg-white/85 border-t border-emerald-900/10 flex flex-wrap items-center justify-between gap-3 shrink-0">
                 <button
                   type="button"
                   onClick={() => setInspectedOrderId(null)}
-                  className="px-4 py-2.5 rounded-xl liquid-glass-subcard text-xs font-extrabold text-slate-800 cursor-pointer"
+                  className="px-4 py-2.5 rounded-2xl liquid-glass-btn-secondary text-xs font-extrabold text-slate-800 cursor-pointer"
                 >
                   Close Detail
                 </button>
@@ -2900,7 +3019,7 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                   type="button"
                   disabled={Boolean(claimingOrderId) || (busy && !inspectedRiderOrder.assignedRiderUid)}
                   onClick={() => handleClaimRequestAndOpenChatPage(inspectedRiderOrder)}
-                  className="px-5 py-2.5 rounded-xl liquid-glass-emerald hover:opacity-95 text-white font-display text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer shadow-md"
+                  className="px-5 py-2.5 rounded-2xl liquid-glass-btn-primary text-white font-display text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer"
                 >
                   <MessageSquare className="w-4 h-4" />
                   <span>{claimingOrderId ? 'Claiming…' : inspectedRiderOrder.assignedRiderUid ? 'Open buyer chat' : 'Claim & open chat'}</span>
@@ -2921,18 +3040,18 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={() => setPreviewImageModal(null)}
-            className="fixed inset-0 z-[60] bg-slate-950/80 backdrop-blur-md p-4 sm:p-6 flex items-center justify-center"
+            className="fixed inset-0 z-[60] bg-slate-950/75 backdrop-blur-sm p-4 sm:p-6 flex items-center justify-center"
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-2xl rounded-3xl bg-white border border-emerald-500/30 shadow-2xl overflow-hidden"
+              className="w-full max-w-2xl rounded-3xl liquid-glass-panel border-emerald-300/60 shadow-2xl overflow-hidden"
             >
-              <div className="px-6 py-4 bg-gradient-to-r from-emerald-950 via-emerald-900 to-teal-900 text-white flex items-center justify-between gap-3">
+              <div className="px-6 py-4 liquid-glass-emerald text-white flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-200">
                     Attached Product Reference Image
                   </div>
                   <h3 className="font-display text-base sm:text-lg font-extrabold text-white truncate">
@@ -2945,18 +3064,18 @@ export const RiderDashboard: React.FC<RiderDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setPreviewImageModal(null)}
-                  className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                  className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
-              <div className="p-6 bg-slate-50 flex flex-col items-center justify-center">
+              <div className="p-6 bg-emerald-50/40 flex flex-col items-center justify-center">
                 {previewImageModal.dataUrl ? (
                   <img
                     src={previewImageModal.dataUrl}
                     alt={previewImageModal.fileName}
-                    className="max-h-[65vh] w-auto rounded-2xl object-contain border border-slate-200 shadow-md"
+                    className="max-h-[65vh] w-auto rounded-2xl object-contain border border-emerald-200 shadow-md"
                   />
                 ) : (
                   <div className="py-12 px-6 text-center space-y-2">

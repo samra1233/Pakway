@@ -5,7 +5,6 @@ import {
   ShieldCheck,
   ShoppingBag,
   Globe,
-  Sparkles,
   MapPin,
 } from 'lucide-react';
 import { AuthMode } from '../types/index.ts';
@@ -160,7 +159,7 @@ export const Hero: React.FC<HeroProps> = ({ onNavigateToAuth }) => {
                 <span className="text-slate-500">United Kingdom · United States · Canada · UAE</span>
               </div>
               <div className="flex items-center gap-1.5 font-mono text-xs font-semibold text-emerald-700">
-                <Sparkles className="w-4 h-4" />
+                <ShieldCheck className="w-4 h-4" />
                 <span>14,200+ Parcels Delivered Worldwide</span>
               </div>
             </div>

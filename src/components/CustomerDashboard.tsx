@@ -33,9 +33,7 @@ import {
   FileCheck,
   MessageSquare,
   Send,
-  Sparkles,
   Lock,
-  Star,
   HelpCircle,
   Check,
   ArrowLeft,
@@ -52,6 +50,8 @@ import {
   Tag,
   Layers,
   CreditCard,
+  ExternalLink,
+  Link2,
 } from 'lucide-react';
 import {
   SourcingOrder,
@@ -74,7 +74,14 @@ import {
   resolveOrderAutomaticRiderTier,
 } from '../utils/riderDealLogic.ts';
 import { compressImageFileToDataUrl } from '../utils/imageCompression.ts';
-import { orderCustomerName } from '../utils/sourceRequestDetails.ts';
+import {
+  formatCleanDeliveryAddress,
+  formatSourceRequestPrice,
+  getSourceRequestEstimateUSD,
+  getSourceRequestItems,
+  orderCustomerName,
+  sanitizeSafeHttpUrl,
+} from '../utils/sourceRequestDetails.ts';
 import { PakWayLogo } from './PakWayLogo.tsx';
 
 const ESCROW_IBAN = 'PK36ABPA0001480010048291';
@@ -139,6 +146,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
       productType: '',
       title: '',
       details: '',
+      productUrl: '',
       targetMarket: 'Lahore',
       quantity: 1,
       priceKnown: false,
@@ -386,6 +394,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
         productType: '',
         title: '',
         details: '',
+        productUrl: '',
         targetMarket: 'Lahore',
         quantity: 1,
         priceKnown: false,
@@ -471,6 +480,12 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
         );
         return;
       }
+      if (p.productUrl?.trim() && !sanitizeSafeHttpUrl(p.productUrl)) {
+        setFormError(
+          `Please enter a valid web link (starting with https://) for Product #${i + 1}, or leave the link blank.`
+        );
+        return;
+      }
     }
 
     if (
@@ -528,12 +543,22 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
       riderFeeConfig
     );
 
+    const sanitizedItems: SourcingProductItem[] = productItems.map((item) => ({
+      ...item,
+      productType: item.productType.trim(),
+      title: item.title.trim(),
+      details: item.details.trim(),
+      productUrl: sanitizeSafeHttpUrl(item.productUrl),
+    }));
+    const firstProductUrl = sanitizedItems.find((i) => i.productUrl)?.productUrl;
+
     const createdOrder: SourcingOrder = {
       id: orderId,
       title: combinedTitle,
       description: combinedDescription,
       targetMarket: productItems[0].targetMarket,
       quantity: totalQty,
+      refLinkOrImage: firstProductUrl,
       sourceImage: firstAttachedImage,
       destinationAddress: formattedAddress,
       deliveryDetails: {
@@ -550,7 +575,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
       buyerCountry: deliveryAddress.country.trim() || user.country || 'International',
       status: 'Pending Admin Review',
       createdAt: 'Just now',
-      items: productItems,
+      items: sanitizedItems,
       riderFeeTier: autoTierInfo.tier,
       riderServiceFeeUSD: autoTierInfo.riderFeeUSD,
       priceKnown: anyPriceKnown,
@@ -576,6 +601,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
         productType: '',
         title: '',
         details: '',
+        productUrl: '',
         targetMarket: 'Lahore',
         quantity: 1,
         priceKnown: false,
@@ -1018,9 +1044,8 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
             {/* Top Welcome & "Request Source" Separate Page Trigger */}
             <div className="glass-panel rounded-[2.25rem] p-6 sm:p-9 flex flex-col md:flex-row md:items-center justify-between gap-6">
               <div className="space-y-2 max-w-xl">
-                <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-200/80 text-xs font-bold text-emerald-800">
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Welcome, {user.fullName || user.email || 'Member'}</span>
+                <div className="text-xs font-bold uppercase tracking-wider text-emerald-700">
+                  Welcome, {user.fullName || user.email || 'Member'}
                 </div>
                 <h1 className="font-display text-2xl sm:text-4xl font-extrabold text-slate-900 tracking-tight">
                   My Order Request{' '}
@@ -1174,61 +1199,89 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                     const isPaymentSubmittedOrVerified = isPaymentPendingVerify || isOrderPaymentVerifiedByAdmin(order);
                     const isCompleted = order.status === 'Delivered';
 
+                    const parsedItems = getSourceRequestItems(order);
+                    const estimateUSD = getSourceRequestEstimateUSD(order);
+                    const sourceImages = (
+                      order.items?.filter((it) => it.sourceImage) ||
+                      (order.sourceImage
+                        ? [{ id: 'ord-img', title: order.title, sourceImage: order.sourceImage }]
+                        : [])
+                    ).filter((it) => Boolean(it.sourceImage));
+                    const displayAmountUSD =
+                      typeof order.lockedPriceUSD === 'number' && order.lockedPriceUSD > 0
+                        ? { label: 'Locked Total', value: order.lockedPriceUSD }
+                        : typeof order.riderQuotedProductPriceUSD === 'number' &&
+                            order.riderQuotedProductPriceUSD > 0
+                          ? { label: 'Quoted Product', value: order.riderQuotedProductPriceUSD }
+                          : estimateUSD !== undefined
+                            ? { label: 'Est. Budget', value: estimateUSD }
+                            : null;
+
                     return (
-                      <div
-                        key={order.id} data-testid={`order-${order.id}`}
-                        className="glass-panel rounded-3xl p-6 sm:p-7 space-y-5 border border-emerald-500/20"
+                      <article
+                        key={order.id}
+                        data-testid={`order-${order.id}`}
+                        className="rounded-3xl liquid-glass-card transition-all p-6 sm:p-7 space-y-5"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-4">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span title={orderCustomerName(order)} className="px-3 py-1 rounded-xl bg-emerald-900 text-white font-mono text-xs font-bold truncate">
+                        {/* Top Bar: Order Identity & Status */}
+                        <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-emerald-900/10">
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 min-w-0 text-xs text-slate-600">
+                            <span
+                              title={orderCustomerName(order)}
+                              className="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-emerald-950 text-white text-xs font-bold tracking-tight max-w-[190px] truncate shadow-xs"
+                            >
                               {orderCustomerName(order)}
                             </span>
-                            <span className="text-xs font-semibold text-slate-500">
-                              {order.createdAt}
-                            </span>
-                            <span className="text-slate-300">·</span>
-                            <span className="text-xs font-bold text-emerald-800">
-                              {order.targetMarket}
+                            <span aria-hidden="true" className="text-slate-300">·</span>
+                            <span className="font-medium text-slate-500">{order.createdAt}</span>
+                            <span aria-hidden="true" className="text-slate-300">·</span>
+                            <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                              <MapPin className="w-3.5 h-3.5 shrink-0" />
+                              <span>{order.targetMarket}</span>
                             </span>
                           </div>
 
-                          {/* Status Pill in History */}
-                          <div>
+                          <div className="shrink-0">
                             {isPending && (
-                              <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-100 border border-amber-300 text-xs font-extrabold text-amber-900">
-                                <Clock className="w-3.5 h-3.5 text-amber-600" />
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900 whitespace-nowrap">
+                                <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                                 <span>Status: Request Source Pending</span>
                               </span>
                             )}
                             {isOrderRejected && (
-                              <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-rose-100 border border-rose-300 text-xs font-extrabold text-rose-900">
-                                <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-900 whitespace-nowrap">
+                                <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
                                 <span>Status: Request Rejected</span>
                               </span>
                             )}
                             {isPaymentRejected && (
-                              <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-rose-100 border border-rose-300 text-xs font-extrabold text-rose-900">
-                                <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
-                                <span>{rejectedCard ? 'Card payment received · Contact Admin for review' : 'Status: Payment Rejected — Re-upload SS'}</span>
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-900 whitespace-nowrap">
+                                <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                                <span>
+                                  {rejectedCard
+                                    ? 'Card payment received · Contact Admin for review'
+                                    : 'Status: Payment Rejected — Re-upload SS'}
+                                </span>
                               </span>
                             )}
                             {isScamIssueTransferred && (
-                              <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-rose-100 border-2 border-rose-400 text-xs font-extrabold text-rose-900">
-                                <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-300 text-xs font-semibold text-rose-900 whitespace-nowrap">
+                                <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
                                 <span>Status: Scam Price Issue Transferred to Admin</span>
                               </span>
                             )}
                             {isActive && (
-                              <div role="status" className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-900">
-                                <Clock className="h-4 w-4 shrink-0" />
-                                Waiting for Verified Rider
+                              <div
+                                role="status"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-xs font-semibold text-emerald-900 whitespace-nowrap"
+                              >
+                                <Clock className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+                                <span>Waiting for Verified Rider</span>
                               </div>
                             )}
-
                             {isChatting && order.assignedRiderName && (
-                              <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-sky-100 border border-sky-300 text-xs font-extrabold text-sky-900">
-                                <MessageSquare className="w-3.5 h-3.5 text-sky-600" />
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-50 border border-sky-200 text-xs font-semibold text-sky-900 whitespace-nowrap">
+                                <MessageSquare className="w-3.5 h-3.5 text-sky-600 shrink-0" />
                                 <span>
                                   Status:{' '}
                                   {order.riderQuotedProductPriceUSD
@@ -1238,194 +1291,387 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                               </span>
                             )}
                             {isDepositDue && (
-                              <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-100 border border-amber-300 text-xs font-extrabold text-amber-900">
-                                <Building2 className="w-3.5 h-3.5 text-amber-700" />
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900 whitespace-nowrap">
+                                <Building2 className="w-3.5 h-3.5 text-amber-700 shrink-0" />
                                 <span>Status: Amount Finalized · Deposit &amp; SS Required</span>
                               </span>
                             )}
                             {isPaymentPendingVerify && (
-                              <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-100 border border-amber-300 text-xs font-extrabold text-amber-900">
-                                <Clock className="w-3.5 h-3.5 text-amber-600" />
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900 whitespace-nowrap">
+                                <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                                 <span>Payment Submitted · Pending Admin Verify</span>
                               </span>
                             )}
                             {(isPaymentVerifiedAdmin || purchaseStage) && (
-                              <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-100 border border-emerald-300 text-xs font-extrabold text-emerald-900">
-                                <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
-                                <span>{purchaseStage ? (order.status === 'Product Funds Confirmed' ? 'Admin paid the vendor' : order.status) : 'Payment verified · Rider arranging product funds'}</span>
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900 whitespace-nowrap">
+                                <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                                <span>
+                                  {purchaseStage
+                                    ? order.status === 'Product Funds Confirmed'
+                                      ? 'Admin paid the vendor'
+                                      : order.status
+                                    : 'Payment verified · Rider arranging product funds'}
+                                </span>
                               </span>
                             )}
                             {isInTransitGenx && (
-                              <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-teal-100 border border-teal-300 text-xs font-extrabold text-teal-900">
-                                <Truck className="w-3.5 h-3.5 text-teal-700" />
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 border border-teal-200 text-xs font-semibold text-teal-900 whitespace-nowrap">
+                                <Truck className="w-3.5 h-3.5 text-teal-700 shrink-0" />
                                 <span>Dispatched via NexGen Cargo ✓ · In Transit</span>
                               </span>
                             )}
                             {isCompleted && (
-                              <span className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-emerald-600 text-white text-xs font-extrabold">
-                                <CheckCircle2 className="w-4 h-4" />
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold whitespace-nowrap">
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                                 <span>Status: Order Completed ✓</span>
                               </span>
                             )}
                           </div>
                         </div>
 
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                          <div className="space-y-1.5 max-w-2xl">
-                            <h3 className="font-display text-lg sm:text-xl font-extrabold text-slate-900">
-                              {order.title}
-                            </h3>
-                            <p className="text-xs text-slate-600 leading-relaxed">
-                              {order.description}
-                            </p>
-                            {isScamIssueTransferred && order.priceScamIssue && (
-                              <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-xs font-bold text-rose-900 space-y-0.5">
-                                <div>
-                                  Reported Scam Price: $
-                                  {order.priceScamIssue.scamProductPriceUSD.toFixed(2)} USD by{' '}
-                                  {order.priceScamIssue.accusedRiderName}
-                                </div>
-                                <div className="font-normal text-rose-800">
-                                  Reason: {order.priceScamIssue.reason}
-                                </div>
-                              </div>
-                            )}
-                            {(order.sourceImage ||
-                              order.items?.some((it) => it.sourceImage)) && (
-                              <div className="flex flex-wrap items-center gap-2.5 pt-1.5">
-                                {(order.items?.filter((it) => it.sourceImage) ||
-                                  (order.sourceImage
-                                    ? [{ id: 'ord-img', title: order.title, sourceImage: order.sourceImage }]
-                                    : [])
-                                ).map((it, idx) =>
-                                  it.sourceImage ? (
-                                    <button
-                                      type="button"
-                                      key={it.id || idx}
-                                      onClick={() =>
-                                        setPreviewImageModal({
-                                          title: it.title || order.title,
-                                          fileName: it.sourceImage!.name,
-                                          dataUrl: it.sourceImage!.dataUrl,
-                                        })
-                                      }
-                                      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-xs font-bold text-emerald-900 cursor-pointer transition-all shadow-2xs"
-                                    >
-                                      {it.sourceImage.dataUrl ? (
-                                        <img
-                                          src={it.sourceImage.dataUrl}
-                                          alt={it.sourceImage.name}
-                                          className="w-8 h-8 rounded-lg object-cover border border-emerald-300 shrink-0"
-                                        />
-                                      ) : (
-                                        <ImageIcon className="w-4 h-4 text-emerald-600 shrink-0" />
-                                      )}
-                                      <span className="truncate max-w-[180px]">
-                                        Source Img: {it.sourceImage.name} (Click to Open)
-                                      </span>
-                                    </button>
-                                  ) : null
-                                )}
-                              </div>
-                            )}
-                            <p className="text-xs font-semibold text-slate-500 pt-1">
-                              Delivery To: <span className="text-slate-800">{order.destinationAddress}</span>
-                            </p>
-                            {(isPaymentSubmittedOrVerified || isCompleted) && (
-                              <div className="pt-2 flex flex-wrap items-center gap-2 text-[11px] font-semibold">
-                                {[
-                                  { label: 'Payment Sent', done: true },
-                                  { label: 'Admin Verified', done: isOrderPaymentVerifiedByAdmin(order) },
-                                  { label: order.pakwaySubmittedAt || !isInTransitGenx && !isCompleted ? 'Submitted to PakWay House' : 'Cargo handover', done: Boolean(order.pakwaySubmittedAt) || isInTransitGenx || isCompleted },
-                                  { label: 'Delivered', done: isCompleted },
-                                ].map((st, idx) => (
-                                  <span
-                                    key={st.label}
-                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border ${
-                                      st.done
-                                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                                        : 'bg-slate-50 border-slate-200 text-slate-500'
-                                    }`}
-                                  >
-                                    <span className={`w-1.5 h-1.5 rounded-full ${st.done ? 'bg-emerald-500' : 'bg-slate-300'}`} />
-                                    <span>{idx + 1}. {st.label}</span>
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Action Buttons to Open the Next Separate Page (No Admin buttons!) */}
-                          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                            {isPending && (
-                              <div className="px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-extrabold flex items-center gap-2 select-none">
-                                <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-                                <span>Pending Admin Approval</span>
-                              </div>
-                            )}
-
-                            {isScamIssueTransferred && (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenDirectOrderChat(order)}
-                                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-display text-xs sm:text-sm font-extrabold shadow-md flex items-center gap-2 cursor-pointer"
-                              >
-                                <AlertCircle className="w-4 h-4" />
-                                <span>View Scam Issue / Chat →</span>
-                              </button>
-                            )}
-
-                            {isChatting && order.assignedRiderName && (
-                              <div className="flex flex-wrap items-center gap-2.5">
-                                <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold select-none">
-                                  <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                                  <span>
-                                    Claimed by {order.assignedRiderName}
-                                    {typeof order.assignedRiderRating === 'number' &&
-                                      ' · ' + order.assignedRiderRating.toFixed(1) + ' ★'}
-                                  </span>
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenDirectOrderChat(order)}
-                                  className="px-5 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-display text-xs sm:text-sm font-extrabold shadow-md flex items-center gap-2 cursor-pointer"
-                                >
-                                  <MessageSquare className="w-4 h-4" />
-                                  <span>Live Chat</span>
-                                </button>
-                              </div>
-                            )}
-
-                            {(isDepositDue || (isPaymentRejected && !rejectedCard)) && (
+                        {/* Main Order Summary: Thumbnail + Title/Notes + Price */}
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-5">
+                          <div className="flex items-start gap-4 min-w-0 flex-1">
+                            {sourceImages.length > 0 && sourceImages[0]?.sourceImage && (
                               <button
                                 type="button"
                                 onClick={() =>
-                                  navigateToSubPage('payment-deposit', order.id)
+                                  setPreviewImageModal({
+                                    title: sourceImages[0].title || order.title,
+                                    fileName: sourceImages[0].sourceImage!.name,
+                                    dataUrl: sourceImages[0].sourceImage!.dataUrl,
+                                  })
                                 }
-                                className="px-5 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-display text-xs sm:text-sm font-extrabold shadow-md flex items-center gap-2 cursor-pointer"
+                                title={`Open ${sourceImages[0].sourceImage.name}`}
+                                className="group relative w-20 h-20 rounded-2xl bg-slate-100 border border-slate-200 hover:border-emerald-400 overflow-hidden shrink-0 cursor-pointer transition-colors"
                               >
-                                <Building2 className="w-4 h-4" />
-                                <span>
-                                  {isPaymentRejected
-                                    ? 'Re-upload Bank Deposit SS →'
-                                    : 'Open Bank Deposit & SS Page →'}
-                                </span>
+                                {sourceImages[0].sourceImage.dataUrl ? (
+                                  <img
+                                    src={sourceImages[0].sourceImage.dataUrl}
+                                    alt={sourceImages[0].sourceImage.name}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <div className="w-full h-full flex items-center justify-center">
+                                    <ImageIcon className="w-6 h-6 text-slate-400" />
+                                  </div>
+                                )}
+                                {sourceImages.length > 1 && (
+                                  <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-md bg-slate-900/80 text-white text-[10px] font-semibold font-mono tabular-nums">
+                                    +{sourceImages.length - 1}
+                                  </span>
+                                )}
                               </button>
                             )}
 
-                            {(isPaymentSubmittedOrVerified || isCompleted || rejectedCard) && (
-                              <button
-                                type="button"
-                                onClick={() => navigateToSubPage('tracking', order.id)}
-                                className="px-5 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-display text-xs sm:text-sm font-extrabold shadow-md flex items-center gap-2 cursor-pointer"
-                              >
-                                <Truck className="w-4 h-4" />
-                                <span>Open Order Tracking →</span>
-                              </button>
-                            )}
+                            <div className="min-w-0 flex-1 space-y-2">
+                              <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900 tracking-tight leading-snug">
+                                {order.title}
+                              </h3>
+
+                              {parsedItems.length === 1 ? (
+                                <div className="space-y-2">
+                                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium text-slate-500">
+                                    <span className="font-mono tabular-nums text-slate-800 font-semibold">
+                                      Qty {parsedItems[0].quantity}
+                                    </span>
+                                    <span aria-hidden="true" className="text-slate-300">·</span>
+                                    <span>{parsedItems[0].targetMarket} Market</span>
+                                    {parsedItems[0].priceKnown &&
+                                      parsedItems[0].estimatedPriceUSD !== undefined && (
+                                        <>
+                                          <span aria-hidden="true" className="text-slate-300">·</span>
+                                          <span className="font-mono tabular-nums text-slate-700">
+                                            Idea: ${formatSourceRequestPrice(parsedItems[0].estimatedPriceUSD)}
+                                          </span>
+                                        </>
+                                      )}
+                                  </div>
+                                  {parsedItems[0].details && (
+                                    <p className="text-sm text-slate-600 leading-relaxed max-w-2xl">
+                                      {parsedItems[0].details}
+                                    </p>
+                                  )}
+                                  {parsedItems[0].productUrl && (
+                                    <a
+                                      href={parsedItems[0].productUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/15 border border-emerald-500/20 text-xs font-semibold text-emerald-800 transition-colors max-w-full"
+                                    >
+                                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                      <span className="truncate">Source Product Link</span>
+                                    </a>
+                                  )}
+                                </div>
+                              ) : parsedItems.length > 1 ? (
+                                <div className="pt-1 divide-y divide-emerald-900/10 border-t border-emerald-900/10">
+                                  {parsedItems.map((item, idx) => (
+                                    <div
+                                      key={item.id || idx}
+                                      className="py-2.5 flex flex-col sm:flex-row sm:items-baseline justify-between gap-1.5"
+                                    >
+                                      <div className="min-w-0 space-y-1">
+                                        <div>
+                                          <span className="text-sm font-semibold text-slate-800">
+                                            {idx + 1}. {item.title}
+                                          </span>
+                                          {item.productType && (
+                                            <span className="text-xs text-slate-500 ml-1.5">
+                                              ({item.productType})
+                                            </span>
+                                          )}
+                                        </div>
+                                        {item.details && (
+                                          <p className="text-xs text-slate-600 line-clamp-1">
+                                            {item.details}
+                                          </p>
+                                        )}
+                                        {item.productUrl && (
+                                          <a
+                                            href={item.productUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-800 underline underline-offset-2"
+                                          >
+                                            <ExternalLink className="w-3 h-3 shrink-0" />
+                                            <span>Product Link</span>
+                                          </a>
+                                        )}
+                                      </div>
+                                      <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-slate-500 shrink-0">
+                                        <span>Qty {item.quantity}</span>
+                                        <span aria-hidden="true" className="text-slate-300">·</span>
+                                        <span className="font-sans">{item.targetMarket}</span>
+                                        {item.priceKnown && item.estimatedPriceUSD !== undefined && (
+                                          <>
+                                            <span aria-hidden="true" className="text-slate-300">·</span>
+                                            <span className="text-slate-700 font-semibold">
+                                              ${formatSourceRequestPrice(item.estimatedPriceUSD)}
+                                            </span>
+                                          </>
+                                        )}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <p className="text-sm text-slate-600 leading-relaxed max-w-2xl">
+                                  {order.description}
+                                </p>
+                              )}
+
+                              {sourceImages.length > 1 && (
+                                <div className="flex flex-wrap items-center gap-2 pt-1">
+                                  {sourceImages.map((it, idx) =>
+                                    it.sourceImage ? (
+                                      <button
+                                        type="button"
+                                        key={it.id || idx}
+                                        onClick={() =>
+                                          setPreviewImageModal({
+                                            title: it.title || order.title,
+                                            fileName: it.sourceImage!.name,
+                                            dataUrl: it.sourceImage!.dataUrl,
+                                          })
+                                        }
+                                        className="text-xs font-medium text-emerald-700 hover:text-emerald-800 underline underline-offset-2 cursor-pointer"
+                                      >
+                                        Photo {idx + 1}: {it.sourceImage.name}
+                                      </button>
+                                    ) : null
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {displayAmountUSD && (
+                            <div className="sm:text-right shrink-0 sm:pl-4">
+                              <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                                {displayAmountUSD.label}
+                              </div>
+                              <div className="font-mono tabular-nums text-lg font-bold text-slate-900 mt-0.5">
+                                ${formatSourceRequestPrice(displayAmountUSD.value)}{' '}
+                                <span className="text-xs font-semibold text-slate-500">USD</span>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {isScamIssueTransferred && order.priceScamIssue && (
+                          <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-900 space-y-1">
+                            <div>
+                              Reported Scam Price: $
+                              {order.priceScamIssue.scamProductPriceUSD.toFixed(2)} USD by{' '}
+                              {order.priceScamIssue.accusedRiderName}
+                            </div>
+                            <div className="font-normal text-rose-800">
+                              Reason: {order.priceScamIssue.reason}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Structured Delivery & Shopper Info Row */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-4 border-t border-emerald-900/10">
+                          <div className="rounded-2xl liquid-glass-well p-3.5 space-y-1 min-w-0">
+                            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                              Delivery To
+                            </div>
+                            <p className="text-xs sm:text-sm font-medium text-slate-800 leading-relaxed break-words">
+                              {formatCleanDeliveryAddress(order)}
+                            </p>
+                          </div>
+
+                          <div className="rounded-2xl liquid-glass-well p-3.5 space-y-1 min-w-0">
+                            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                              {order.trackingNumber ? 'Shopper & Tracking' : 'Shopper Assignment'}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm text-slate-700">
+                              {order.assignedRiderName ? (
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/20 font-semibold text-emerald-900">
+                                  <UserCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                                  <span>{order.assignedRiderName}</span>
+                                </span>
+                              ) : (
+                                <span className="text-slate-600 font-medium">
+                                  {isPending ? 'Pending Admin review' : 'Open to verified shoppers'}
+                                </span>
+                              )}
+                              {order.trackingNumber && (
+                                <span className="font-mono tabular-nums text-xs text-slate-600">
+                                  AWB: {order.trackingNumber}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
-                      </div>
+
+                        {/* Fulfillment Progress Stepper */}
+                        {(isPaymentSubmittedOrVerified || isCompleted) && (
+                          <div className="pt-4 border-t border-slate-100">
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                              {[
+                                { label: 'Payment Sent', done: true },
+                                { label: 'Admin Verified', done: isOrderPaymentVerifiedByAdmin(order) },
+                                {
+                                  label:
+                                    order.pakwaySubmittedAt || (!isInTransitGenx && !isCompleted)
+                                      ? 'PakWay House'
+                                      : 'Cargo Handover',
+                                  done: Boolean(order.pakwaySubmittedAt) || isInTransitGenx || isCompleted,
+                                },
+                                { label: 'Delivered', done: isCompleted },
+                              ].map((st, idx) => (
+                                <div key={st.label} className="flex items-center gap-2.5 min-w-0">
+                                  <span
+                                    className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-mono tabular-nums font-bold shrink-0 ${
+                                      st.done
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-slate-100 text-slate-400 border border-slate-200'
+                                    }`}
+                                  >
+                                    {st.done ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : idx + 1}
+                                  </span>
+                                  <span
+                                    className={`text-xs font-semibold truncate ${
+                                      st.done ? 'text-slate-900' : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {st.label}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Action Footer */}
+                        {(isPending ||
+                          isScamIssueTransferred ||
+                          (isChatting && order.assignedRiderName) ||
+                          isDepositDue ||
+                          isPaymentRejected ||
+                          isPaymentSubmittedOrVerified ||
+                          isCompleted ||
+                          rejectedCard) && (
+                          <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="text-xs text-slate-500">
+                              {isPending && (
+                                <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800">
+                                  <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                  <span>Pending Admin Approval</span>
+                                </span>
+                              )}
+                              {isChatting && order.assignedRiderName && (
+                                <span className="inline-flex items-center gap-1.5 font-medium text-slate-600">
+                                  <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                  <span>Negotiate product price or confirm quote in chat</span>
+                                </span>
+                              )}
+                              {isDepositDue && (
+                                <span>Deal locked — complete bank deposit or card payment</span>
+                              )}
+                              {isCompleted && (
+                                <span>Order delivered and confirmed</span>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2.5 shrink-0 sm:ml-auto">
+                              {isScamIssueTransferred && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenDirectOrderChat(order)}
+                                  className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-display text-xs sm:text-sm font-bold shadow-xs flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                                >
+                                  <AlertCircle className="w-4 h-4 shrink-0" />
+                                  <span>View Scam Issue / Chat →</span>
+                                </button>
+                              )}
+
+                              {isChatting && order.assignedRiderName && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenDirectOrderChat(order)}
+                                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-display text-xs sm:text-sm font-bold shadow-xs flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                                >
+                                  <MessageSquare className="w-4 h-4 shrink-0" />
+                                  <span>Live Chat</span>
+                                </button>
+                              )}
+
+                              {(isDepositDue || (isPaymentRejected && !rejectedCard)) && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    navigateToSubPage('payment-deposit', order.id)
+                                  }
+                                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-display text-xs sm:text-sm font-bold shadow-xs flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                                >
+                                  <Building2 className="w-4 h-4 shrink-0" />
+                                  <span>
+                                    {isPaymentRejected
+                                      ? 'Re-upload Bank Deposit SS →'
+                                      : 'Open Bank Deposit & SS Page →'}
+                                  </span>
+                                </button>
+                              )}
+
+                              {(isPaymentSubmittedOrVerified || isCompleted || rejectedCard) && (
+                                <button
+                                  type="button"
+                                  onClick={() => navigateToSubPage('tracking', order.id)}
+                                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-display text-xs sm:text-sm font-bold shadow-xs flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                                >
+                                  <Truck className="w-4 h-4 shrink-0" />
+                                  <span>Open Order Tracking →</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </article>
                     );
                   })}
                 </div>
@@ -1516,10 +1762,6 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                           <div className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/95 text-[10px] font-bold text-slate-800 shadow-2xs">
                             <MapPin className="w-2.5 h-2.5 text-emerald-600" />
                             <span>{article.city || 'Lahore'}</span>
-                          </div>
-                          <div className="absolute top-2.5 right-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/95 text-[10px] font-bold text-slate-900 shadow-2xs">
-                            <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
-                            <span>{article.rating || '5.0'}</span>
                           </div>
                         </div>
 
@@ -1777,6 +2019,33 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                           }
                           placeholder="Describe exact color, size, brand/market, measurements, or packaging instructions..."
                           className="w-full px-4 py-3 rounded-xl bg-slate-50/70 hover:bg-slate-50 border border-slate-200/90 focus:border-emerald-600 focus:bg-white focus:ring-4 focus:ring-emerald-500/10 text-sm text-slate-800 placeholder:text-slate-400 leading-relaxed transition-all outline-none resize-y"
+                        />
+                      </div>
+
+                      {/* Optional Product Source URL Link */}
+                      <div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                          <label className="text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5">
+                            <Link2 className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Source Product URL Link</span>
+                            <span className="px-2 py-0.5 rounded-full bg-slate-200/70 text-[10px] font-semibold text-slate-600 uppercase tracking-wider">
+                              Optional
+                            </span>
+                          </label>
+                          <span className="text-[11px] text-slate-400">
+                            Paste official brand, store, or social product link if available
+                          </span>
+                        </div>
+                        <input
+                          type="url"
+                          value={item.productUrl || ''}
+                          onChange={(e) =>
+                            handleUpdateProductItem(item.id, {
+                              productUrl: e.target.value,
+                            })
+                          }
+                          placeholder="https://example.com/product-page"
+                          className="w-full px-4 py-3 rounded-xl bg-slate-50/70 hover:bg-slate-50 border border-slate-200/90 focus:border-emerald-600 focus:bg-white focus:ring-4 focus:ring-emerald-500/10 text-sm font-medium text-slate-900 placeholder:text-slate-400 transition-all outline-none"
                         />
                       </div>
 
@@ -2777,12 +3046,12 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
               <span className="text-xs font-semibold text-emerald-800">Step 4 · Payment</span>
             </div>
 
-            <div data-testid="payment-panel" className="rounded-[2rem] border border-slate-200/90 bg-white p-3.5 shadow-[0_14px_45px_-24px_rgba(6,78,59,0.22)] sm:p-6">
+            <div data-testid="payment-panel" className="rounded-3xl liquid-glass-panel p-4 sm:p-7">
               <div className="mb-5 flex flex-wrap items-center justify-between gap-3 px-1 pt-1 sm:mb-6">
                 <h1 className="font-display text-xl font-bold tracking-tight text-slate-900 sm:text-[28px]">
                   Complete payment
                 </h1>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 px-3.5 py-1.5 text-xs font-semibold text-emerald-800">
                   <ShieldCheck className="size-4" /> <span className="hidden sm:inline">Secure checkout</span>
                   <span className="sm:hidden">Secure</span>
                 </span>
@@ -2791,7 +3060,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                 <PaymentInvoice order={selectedOrder} />
                 <div className="min-w-0 px-1 pb-1 md:py-1">
                   <h2 className="font-display text-base font-bold text-slate-900">Payment method</h2>
-                  <div role="group" aria-label="Payment methods" className="mt-3 grid grid-cols-2 gap-1 rounded-2xl bg-slate-100 p-1">
+                  <div role="group" aria-label="Payment methods" className="mt-3 grid grid-cols-2 gap-1.5 rounded-2xl liquid-glass-well p-1.5">
                     {([
                       ['bank', 'Bank deposit', Building2],
                       ['stripe', 'Card payment', CreditCard],
@@ -2805,9 +3074,9 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                           setPaymentMethodTab(method);
                           setPaymentError('');
                         }}
-                        className={`inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl px-1 py-2 text-xs font-semibold transition-colors focus-visible:outline-emerald-600 sm:text-sm ${
+                        className={`inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-semibold transition-all focus-visible:outline-emerald-600 sm:text-sm ${
                           paymentMethodTab === method
-                            ? 'bg-white text-emerald-800 shadow-sm ring-1 ring-slate-200/70'
+                            ? 'bg-emerald-700 text-white shadow-sm'
                             : 'text-slate-600 hover:text-emerald-800'
                         }`}
                       >
@@ -2828,29 +3097,62 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                     </div>
                   ) : (
                     <form onSubmit={handleSubmitPaymentWithMandatorySS} className="mt-5 space-y-5">
-                      <section aria-label="Bank account details" className="rounded-[1.25rem] border border-slate-200 p-4">
-                        <div className="flex items-center gap-3">
-                          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-emerald-700">
-                            <Landmark className="size-5" />
+                      <section
+                        aria-label="Bank account details"
+                        className="relative isolate overflow-hidden rounded-3xl bg-gradient-to-br from-[#063b33] via-[#075446] to-[#042823] p-5 sm:p-6 text-white shadow-xl ring-1 ring-emerald-300/25"
+                      >
+                        <div aria-hidden="true" className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-emerald-400/15 blur-2xl" />
+                        <div aria-hidden="true" className="pointer-events-none absolute -left-10 -bottom-12 h-36 w-36 rounded-full bg-teal-300/10 blur-2xl" />
+
+                        <div className="relative flex items-start justify-between gap-3">
+                          <div className="flex items-center gap-3">
+                            <div className="grid h-10 w-12 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-amber-200 via-amber-300 to-amber-500/90 shadow-inner ring-1 ring-amber-100/60">
+                              <div className="h-5 w-7 rounded-md border border-amber-900/35 bg-amber-200/40" />
+                            </div>
+                            <div>
+                              <span className="text-[10px] font-bold uppercase tracking-[0.18em] text-emerald-200/85">
+                                Escrow Deposit Card
+                              </span>
+                              <h3 className="font-display text-sm sm:text-base font-extrabold text-white">
+                                Allied Bank Limited
+                              </h3>
+                            </div>
+                          </div>
+                          <span className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-emerald-100 ring-1 ring-white/15">
+                            <Landmark className="size-3" /> Bank Transfer Account
                           </span>
-                          <div>
-                            <h3 className="text-sm font-bold text-slate-900">Bank Transfer Account</h3>
-                            <p className="mt-0.5 text-xs text-slate-600">Account title · PakWay Global Escrow</p>
+                        </div>
+
+                        <div className="relative mt-5 rounded-2xl bg-black/20 px-4 py-3 ring-1 ring-white/10">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-200/80">
+                                IBAN Number
+                              </p>
+                              <p className="mt-1 select-all font-mono text-sm sm:text-base font-bold tracking-wider text-white wrap-anywhere">
+                                {ESCROW_IBAN}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={handleCopyIban}
+                              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-white/15 hover:bg-white/25 px-3 py-2 text-xs font-bold text-white ring-1 ring-white/20 transition-colors"
+                            >
+                              {copiedIban ? <Check className="size-3.5 text-emerald-300" /> : <Copy className="size-3.5" />}
+                              <span aria-live="polite">{copiedIban ? 'Copied' : 'Copy'}</span>
+                            </button>
                           </div>
                         </div>
-                        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                          <div className="min-w-0">
-                            <p className="text-[11px] font-semibold tracking-wider text-slate-500">IBAN</p>
-                            <p className="mt-1 select-all font-mono text-[13px] font-semibold text-slate-900 wrap-anywhere sm:text-sm">{ESCROW_IBAN}</p>
+
+                        <div className="relative mt-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                          <div>
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-200/75">Account Title</p>
+                            <p className="mt-0.5 font-semibold text-white">PakWay Global Escrow</p>
                           </div>
-                          <button
-                            type="button"
-                            onClick={handleCopyIban}
-                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
-                          >
-                            {copiedIban ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                            <span aria-live="polite">{copiedIban ? 'Copied' : 'Copy'}</span>
-                          </button>
+                          <div className="text-right">
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-200/75">Bank</p>
+                            <p className="mt-0.5 font-semibold text-emerald-100">Allied Bank (ABL)</p>
+                          </div>
                         </div>
                       </section>
 
@@ -2871,11 +3173,11 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                           type="button"
                           disabled={readingScreenshot || submittingDeposit}
                           onClick={() => ssFileInputRef.current?.click()}
-                          className={`mt-3 flex w-full cursor-pointer items-center gap-3 rounded-2xl border p-3 text-left transition-colors hover:bg-emerald-50 disabled:cursor-wait sm:p-4 ${
-                            stagedScreenshot ? 'border-emerald-300 bg-emerald-50/60' : 'border-dashed border-emerald-500/65 bg-emerald-50/30'
+                          className={`mt-3 flex w-full cursor-pointer items-center gap-3 rounded-2xl border p-3.5 text-left transition-all hover:bg-emerald-50/70 disabled:cursor-wait sm:p-4 ${
+                            stagedScreenshot ? 'border-emerald-300 bg-emerald-50/70' : 'border-dashed border-emerald-500/60 liquid-glass-well'
                           }`}
                         >
-                          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-100/80 text-emerald-700">
+                          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-100/90 text-emerald-700">
                             {readingScreenshot ? <RefreshCw className="size-5 animate-spin" /> : stagedScreenshot ? <FileCheck className="size-5" /> : <Upload className="size-5" />}
                           </span>
                           <span className="min-w-0 flex-1" aria-live="polite">
@@ -2897,7 +3199,7 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({
                       <button
                         type="submit"
                         disabled={submittingDeposit || readingScreenshot}
-                        className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-4 py-3.5 font-display text-sm font-bold text-white shadow-[0_5px_12px_-5px_rgba(4,120,87,0.4)] transition-colors hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-70"
+                        className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl liquid-glass-btn-primary px-4 py-3.5 font-display text-sm font-bold text-white disabled:cursor-wait disabled:opacity-70"
                       >
                         {submittingDeposit ? 'Submitting screenshot…' : 'Submit for verification'}
                         <ArrowRight className="size-4" />

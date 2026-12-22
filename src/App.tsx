@@ -10,6 +10,7 @@ import {
   AuthMode,
   AuthRole,
   CustomerProfile,
+  PakwayHouseConfig,
   RiderProfile,
   SourcingOrder,
   RiderServiceFeeConfig,
@@ -18,17 +19,20 @@ import {
 } from './types/index.ts';
 import { auth, isAdminUser } from './firebase.ts';
 import {
+  DEFAULT_PAKWAY_HOUSE_CONFIG,
   adminUpdateUserVerificationStatus,
   approveCustomerSourcingRequest,
   loadUserProfileFromFirestore,
   logActivityToFirestore,
   recordUserPresenceAndActivity,
   reviewOrderPayment,
+  savePakwayHouseConfigToFirestore,
   saveRiderFeeConfigToFirestore,
   saveUserProfileToFirestore,
   subscribeToAllUsersForAdmin,
   subscribeToArticles,
   subscribeToOrdersForUser,
+  subscribeToPakwayHouseConfig,
   subscribeToRiderFeeConfig,
   activateBuyerAccount,
   adminSetBuyerBlocked,
@@ -132,6 +136,24 @@ export default function App() {
     };
   });
 
+  // Admin-Managed PakWay House Handover Address shown to Riders
+  const [pakwayHouseConfig, setPakwayHouseConfig] = useState<PakwayHouseConfig>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = window.localStorage.getItem('pakway_house_config_v1');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (parsed && typeof parsed.hubName === 'string' && typeof parsed.streetAddress === 'string') {
+            return parsed;
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return DEFAULT_PAKWAY_HOUSE_CONFIG;
+  });
+
   // Admin-Managed Article List displayed on the Landing Page & Customer Portal (synced strictly from Firestore)
   const [shopArticles, setShopArticles] = useState<AdminShopArticleItem[]>([]);
 
@@ -199,6 +221,11 @@ export default function App() {
   const handleRiderFeeConfigChange = (next: RiderServiceFeeConfig) => persist(async () => {
     if (!isAdminUser(auth.currentUser)) throw new Error('Sign in as Admin to update fees.');
     await saveRiderFeeConfigToFirestore(next, auth.currentUser);
+  });
+  const handlePakwayHouseConfigChange = (next: PakwayHouseConfig) => persist(async () => {
+    if (!isAdminUser(auth.currentUser)) throw new Error('Sign in as Admin to update the PakWay House address.');
+    await savePakwayHouseConfigToFirestore(next, auth.currentUser);
+    setPakwayHouseConfig(next);
   });
   const handleShopArticlesChange = (updater: React.SetStateAction<AdminShopArticleItem[]>) => persist(async () => {
     if (!isAdminUser(auth.currentUser)) throw new Error('Sign in as Admin to update articles.');
@@ -268,10 +295,15 @@ export default function App() {
       setRiderFeeConfig(cloudConfig);
     });
 
+    const unsubPakwayHouse = subscribeToPakwayHouseConfig((cloudHub) => {
+      setPakwayHouseConfig(cloudHub);
+    });
+
     return () => {
       cancelled = true;
       unsubArticles();
       unsubFeeConfig();
+      unsubPakwayHouse();
     };
   }, [authReady]);
 
@@ -356,12 +388,16 @@ export default function App() {
           'pakway_rider_fee_config_v1',
           JSON.stringify(riderFeeConfig)
         );
+        window.localStorage.setItem(
+          'pakway_house_config_v1',
+          JSON.stringify(pakwayHouseConfig)
+        );
       } catch {
         // ignore storage errors
       }
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [riderFeeConfig]);
+  }, [riderFeeConfig, pakwayHouseConfig]);
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -681,6 +717,8 @@ export default function App() {
             onApproveCustomerRequest={handleAdminApproveSourcingRequest}
             riderFeeConfig={riderFeeConfig}
             onRiderFeeConfigChange={handleRiderFeeConfigChange}
+            pakwayHouseConfig={pakwayHouseConfig}
+            onPakwayHouseConfigChange={handlePakwayHouseConfigChange}
             shopArticles={shopArticles}
             onShopArticlesChange={handleShopArticlesChange}
             registeredUsers={registeredUsers}
@@ -743,6 +781,7 @@ export default function App() {
             orders={orders}
             onOrdersChange={handleOrdersChange}
             riderFeeConfig={riderFeeConfig}
+            pakwayHouseConfig={pakwayHouseConfig}
             onUpdateRiderProfile={handleUpdateRiderProfile}
             onLogout={handleLogout}
             onSwitchPortal={handleSwitchPortal}

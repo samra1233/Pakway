@@ -105,6 +105,18 @@ service cloud.firestore {
         && data.serverUpdatedAt is timestamp;
     }
 
+    function isValidPakwayHouseSetting(data) {
+      return data.keys().hasAll(['hubName', 'streetAddress', 'city', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['hubName', 'streetAddress', 'city', 'contactPhone', 'instructions', 'updatedAt', 'serverUpdatedAt'])
+        && data.hubName is string && data.hubName.size() >= 2 && data.hubName.size() <= 160
+        && data.streetAddress is string && data.streetAddress.size() >= 2 && data.streetAddress.size() <= 300
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+        && (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 40))
+        && (!('instructions' in data) || (data.instructions is string && data.instructions.size() <= 400))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 80))
+        && data.serverUpdatedAt is timestamp;
+    }
+
     function isValidActivityLog(data) {
       return data.keys().hasAll(['id', 'uid', 'role', 'action', 'summary', 'createdAt'])
         && data.keys().hasOnly(['id', 'uid', 'userEmail', 'userName', 'role', 'action', 'summary', 'targetId', 'createdAt'])
@@ -140,6 +152,16 @@ service cloud.firestore {
         && data.serverUpdatedAt is timestamp;
     }
 
+    function isValidPayoutAccount(account) {
+      return account is map
+        && account.keys().hasAll(['method', 'accountTitle', 'accountNumber'])
+        && account.keys().hasOnly(['method', 'accountTitle', 'accountNumber', 'bankName'])
+        && account.method == 'bank'
+        && account.accountTitle is string && account.accountTitle.size() >= 2 && account.accountTitle.size() <= 120
+        && account.accountNumber is string && account.accountNumber.size() >= 6 && account.accountNumber.size() <= 64
+        && (!('bankName' in account) || (account.bankName is string && account.bankName.size() <= 100));
+    }
+
     function isValidUserPrivate(data) {
       return data.keys().hasAll(['uid', 'serverUpdatedAt'])
         && data.keys().hasOnly([
@@ -147,6 +169,7 @@ service cloud.firestore {
           'stateProvince', 'postalCode', 'idDocumentName', 'idDocumentUrl',
           'vehicleType', 'vehicleModel', 'registrationPlate', 'cnicNumber',
           'homeAddress', 'cnicFrontName', 'cnicBackName', 'licenseName',
+          'cnicFrontDataUrl', 'cnicBackDataUrl', 'licenseDataUrl', 'payoutAccount',
           'serverUpdatedAt'
         ])
         && isValidId(data.uid)
@@ -167,6 +190,10 @@ service cloud.firestore {
         && (!('cnicFrontName' in data) || (data.cnicFrontName is string && data.cnicFrontName.size() <= 200))
         && (!('cnicBackName' in data) || (data.cnicBackName is string && data.cnicBackName.size() <= 200))
         && (!('licenseName' in data) || (data.licenseName is string && data.licenseName.size() <= 200))
+        && (!('cnicFrontDataUrl' in data) || (data.cnicFrontDataUrl is string && data.cnicFrontDataUrl.size() <= 300000))
+        && (!('cnicBackDataUrl' in data) || (data.cnicBackDataUrl is string && data.cnicBackDataUrl.size() <= 300000))
+        && (!('licenseDataUrl' in data) || (data.licenseDataUrl is string && data.licenseDataUrl.size() <= 300000))
+        && (!('payoutAccount' in data) || isValidPayoutAccount(data.payoutAccount))
         && data.serverUpdatedAt is timestamp;
     }
 
@@ -179,6 +206,7 @@ service cloud.firestore {
         'Deal Locked - Awaiting Bank Deposit',
         'Payment SS Uploaded - Pending Admin Verification',
         'Payment Verified - Proceed with Purchase & Dispatch',
+        'Vendor Receipt Uploaded',
         'Vendor Details Sent to Admin',
         'Product Funds Confirmed',
         'Purchased - Awaiting PakWay House Handover',
@@ -215,7 +243,8 @@ service cloud.firestore {
           'priceScamIssue', 'chatMessages', 'paymentScreenshot', 'depositSlip',
           'bankRefNumber', 'paymentSuccess', 'paymentMethod', 'stripePaymentIntentId',
           'stripePaymentStatus', 'stripeCardBrand', 'stripeCardLast4', 'stripeReceiptUrl',
-          'purchaseReceipt', 'trackingNumber', 'dispatchedAt', 'pakwaySubmittedAt', 'vendorPaidBy', 'vendorPaidAt', 'withdrawal',
+          'vendorReceipt', 'purchaseReceipt', 'purchasedAt',
+          'trackingNumber', 'dispatchedAt', 'pakwaySubmittedAt', 'vendorPaidBy', 'vendorPaidAt', 'withdrawal',
           'serverCreatedAt', 'serverUpdatedAt'
         ])
         && isValidId(data.id)
@@ -295,7 +324,7 @@ service cloud.firestore {
         : (exists(settings) ? math.round(get(settings).data.get('regularPerOrderFeeUSD', 15) * 100) : 1500);
     }
 
-    function isBuyerDealConfirmationAction() {
+    function isBuyerDealConfirmationValid() {
       let price = existing().get('riderQuotedProductPriceUSD', 0);
       let items = existing().get('items', []);
       let tier = items.size() > 1 ||
@@ -305,12 +334,7 @@ service cloud.firestore {
       let subtotalCents = math.round(price * 100) + riderCents;
       let platformCents = math.round(subtotalCents / 20.0);
       let totalCents = subtotalCents + platformCents;
-      return existing().buyerUid == request.auth.uid
-        && existing().get('assignedRiderUid', '') != ''
-        && existing().status in ['In Chat & Price Negotiation', 'Quote Received - Action Required']
-        && existing().get('marketplaceOpen', false) == false
-        && price is number && price > 0 && price <= 1000000
-        && incoming().status == 'Deal Locked - Awaiting Bank Deposit'
+      return price is number && price > 0 && price <= 1000000
         && incoming().riderFeeTier == tier
         && incoming().productPriceFinalizedByCustomer == true
         && incoming().productAmountUSD == price
@@ -325,6 +349,15 @@ service cloud.firestore {
           'riderServiceFeeUSD', 'pakwayServiceFeeUSD', 'proposedPriceUSD', 'lockedPriceUSD',
           'lockedPricePKR', 'serverUpdatedAt'
         ]);
+    }
+
+    function isBuyerDealConfirmationAction() {
+      return existing().buyerUid == request.auth.uid
+        && existing().get('assignedRiderUid', '') != ''
+        && existing().status in ['In Chat & Price Negotiation', 'Quote Received - Action Required']
+        && existing().get('marketplaceOpen', false) == false
+        && incoming().status == 'Deal Locked - Awaiting Bank Deposit'
+        && isBuyerDealConfirmationValid();
     }
 
     function isBuyerReleaseRiderAction() {
@@ -387,10 +420,11 @@ service cloud.firestore {
     function isAdminPaymentReviewAction() {
       let verified = incoming().status == 'Payment Verified - Proceed with Purchase & Dispatch';
       let proof = existing().get('paymentScreenshot', existing().get('depositSlip', {}));
-      return isAdmin() && (
+      return (
           existing().status in ['Payment SS Uploaded - Pending Admin Verification', 'Payment Under Admin Review'] ||
           (verified && existing().status == 'Payment Rejected by Admin'))
         && (verified || incoming().status == 'Payment Rejected by Admin')
+        && isAdmin()
         && (!verified || (proof is map && proof.get('dataUrl', '') is string &&
           proof.get('dataUrl', '').size() > 0 && existing().get('lockedPriceUSD', 0) > 0))
         && incoming().paymentSuccess == verified && incoming().marketplaceOpen == false
@@ -439,31 +473,58 @@ service cloud.firestore {
 
     function isWithdrawalRequest() {
       let w = incoming().withdrawal;
-      return isApprovedRider() && existing().assignedRiderUid == request.auth.uid
-        && existing().status == 'Delivered' && !('withdrawal' in existing())
-        && w.keys().hasOnly(['grossCents', 'feeCents', 'netCents', 'status'])
-        && w.status == 'Requested' && w.grossCents is int && w.grossCents > 0
-        && w.grossCents == math.round(existing().riderServiceFeeUSD * 100)
-        && w.feeCents == math.round(w.grossCents / 20.0)
-        && w.netCents == w.grossCents - w.feeCents
+      return existing().get('assignedRiderUid', '') == request.auth.uid
+        && existing().status in ['Submitted to PakWay House', 'Purchased & In Transit via GENX', 'Delivered']
+        && (!('withdrawal' in existing()) || existing().withdrawal == null)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['withdrawal', 'serverUpdatedAt'])
         && incoming().serverUpdatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['withdrawal', 'serverUpdatedAt']);
+        && isApprovedRider()
+        && w is map
+        && w.keys().hasAll(['grossCents', 'feeCents', 'netCents', 'status'])
+        && w.keys().hasOnly(['grossCents', 'feeCents', 'netCents', 'status', 'requestedAt'])
+        && (!('requestedAt' in w) || w.requestedAt == request.time)
+        && w.status == 'Requested' && w.grossCents is int && w.grossCents > 0
+        && existing().get('riderServiceFeeUSD', 0) is number
+        && w.grossCents == math.round(existing().get('riderServiceFeeUSD', 0) * 100)
+        && w.feeCents == math.round(w.grossCents / 20.0)
+        && w.netCents == w.grossCents - w.feeCents;
+    }
+
+    function isAdminMarkWithdrawalPaidAction() {
+      let prev = existing().get('withdrawal', {});
+      let next = incoming().get('withdrawal', {});
+      return incoming().diff(existing()).affectedKeys().hasOnly(['withdrawal', 'serverUpdatedAt'])
+        && incoming().serverUpdatedAt == request.time
+        && prev is map
+        && prev.get('status', '') == 'Requested'
+        && next is map
+        && next.keys().hasAll(['grossCents', 'feeCents', 'netCents', 'status', 'paidAt', 'paidBy'])
+        && next.keys().hasOnly(['grossCents', 'feeCents', 'netCents', 'status', 'requestedAt', 'paidAt', 'paidBy'])
+        && next.status == 'Paid'
+        && next.grossCents == prev.grossCents
+        && next.feeCents == prev.feeCents
+        && next.netCents == prev.netCents
+        && (!('requestedAt' in prev) || ('requestedAt' in next && next.requestedAt == prev.requestedAt))
+        && (!('requestedAt' in next) || ('requestedAt' in prev && next.requestedAt == prev.requestedAt))
+        && next.paidBy == request.auth.uid
+        && next.paidAt == request.time
+        && isAdmin();
     }
 
     function isRiderClaimAction() {
-      return isApprovedRider()
-        && existing().marketplaceOpen == true
+      return existing().marketplaceOpen == true
         && existing().status == 'Approved - Live in Rider Marketplace'
         && incoming().status == 'In Chat & Price Negotiation'
         && incoming().marketplaceOpen == false
         && existing().destinationAddress == 'Private'
+        && existing().get('assignedRiderUid', '') == ''
+        && !(request.auth.uid in existing().get('declinedRiderIds', []))
+        && isApprovedRider()
         && getAfter(/databases/$(database)/documents/riderAssignments/$(request.auth.uid)).data.orderId == existing().id
         && incoming().assignedRiderName is string && incoming().assignedRiderName.size() <= 120
         && incoming().assignedRiderCity is string && incoming().assignedRiderCity.size() <= 100
         && incoming().assignedRiderRating is number && incoming().assignedRiderRating >= 0 && incoming().assignedRiderRating <= 5
         && incoming().serverUpdatedAt == request.time
-        && existing().get('assignedRiderUid', '') == ''
-        && !(request.auth.uid in existing().get('declinedRiderIds', []))
         && incoming().assignedRiderUid == request.auth.uid
         && incoming().assignedRiderId == request.auth.uid
         && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -476,9 +537,9 @@ service cloud.firestore {
       let previousQuote = existing().get('riderQuotedProductPriceUSD', 0);
       let previousAmount = existing().get('productAmountUSD', 0);
       let price = incoming().get('riderQuotedProductPriceUSD', 0);
-      return isApprovedRider()
-        && existing().get('assignedRiderUid', '') == request.auth.uid
+      return existing().get('assignedRiderUid', '') == request.auth.uid
         && existing().status in ['In Chat & Price Negotiation', 'Quote Received - Action Required']
+        && isApprovedRider()
         && !(previousQuote is number && previousQuote > 0)
         && !(existing().get('productPriceFinalizedByCustomer', false) == true
           && previousAmount is number && previousAmount > 0)
@@ -513,12 +574,31 @@ service cloud.firestore {
       let fields = incoming().diff(existing()).affectedKeys();
       let from = existing().status;
       let to = incoming().status;
-      return existing().get('assignedRiderUid', '') == request.auth.uid && isApprovedRider()
-        && incoming().serverUpdatedAt == request.time && (
+      return existing().get('assignedRiderUid', '') == request.auth.uid
+        && from in [
+          'Payment Verified - Proceed with Purchase & Dispatch',
+          'Payment Verified - Ready to Purchase & Ship',
+          'Vendor Receipt Uploaded',
+          'Vendor Details Sent to Admin',
+          'Product Funds Confirmed',
+          'Purchased - Awaiting PakWay House Handover'
+        ]
+        && incoming().serverUpdatedAt == request.time
+        && isApprovedRider()
+        && (
           (from in ['Payment Verified - Proceed with Purchase & Dispatch', 'Payment Verified - Ready to Purchase & Ship']
             && to == 'Vendor Details Sent to Admin' && fields.hasOnly(['status','serverUpdatedAt'])) ||
-          (from == 'Product Funds Confirmed' && to == 'Purchased - Awaiting PakWay House Handover'
-            && fields.hasOnly(['status','purchaseReceipt','serverUpdatedAt'])
+          (from in ['Payment Verified - Proceed with Purchase & Dispatch', 'Payment Verified - Ready to Purchase & Ship']
+            && to == 'Vendor Receipt Uploaded'
+            && fields.hasOnly(['status','vendorReceipt','serverUpdatedAt'])
+            && incoming().vendorReceipt is map
+            && incoming().vendorReceipt.dataUrl is string
+            && incoming().vendorReceipt.dataUrl.size() > 0
+            && incoming().vendorReceipt.dataUrl.size() <= 300000) ||
+          (from in ['Vendor Receipt Uploaded', 'Vendor Details Sent to Admin', 'Product Funds Confirmed']
+            && to == 'Purchased - Awaiting PakWay House Handover'
+            && fields.hasOnly(['status','purchaseReceipt','purchasedAt','serverUpdatedAt'])
+            && (!fields.hasAny(['purchasedAt']) || incoming().purchasedAt == request.time)
             && (!fields.hasAny(['purchaseReceipt']) || (incoming().purchaseReceipt is map
               && incoming().purchaseReceipt.dataUrl is string && incoming().purchaseReceipt.dataUrl.size() <= 300000
               && incoming().purchaseReceipt.dataUrl.size() > 0))) ||
@@ -528,8 +608,10 @@ service cloud.firestore {
     }
 
     function isAdminVendorTransfer() {
-      return isAdmin() && existing().status == 'Vendor Details Sent to Admin'
-        && incoming().status == 'Product Funds Confirmed' && incoming().serverUpdatedAt == request.time
+      return existing().status in ['Vendor Details Sent to Admin', 'Vendor Receipt Uploaded']
+        && incoming().status == 'Product Funds Confirmed'
+        && isAdmin()
+        && incoming().serverUpdatedAt == request.time
         && incoming().vendorPaidBy == request.auth.uid && incoming().vendorPaidAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status','vendorPaidBy','vendorPaidAt','serverUpdatedAt']);
     }
@@ -578,7 +660,7 @@ service cloud.firestore {
       allow delete: if isValidId(articleId) && isAdmin();
     }
 
-    // Platform fee & catalog metadata settings
+    // Platform fee, hub address & catalog metadata settings
     match /settings/{settingId} {
       allow get: if isValidId(settingId);
       allow list: if false;
@@ -586,7 +668,8 @@ service cloud.firestore {
         && isAdmin()
         && (
           (settingId == 'riderFeeConfig' && isValidRiderFeeSetting(incoming())) ||
-          (settingId == 'catalogMeta' && isValidCatalogMeta(incoming()))
+          (settingId == 'catalogMeta' && isValidCatalogMeta(incoming())) ||
+          (settingId == 'pakwayHouseConfig' && isValidPakwayHouseSetting(incoming()))
         )
         && incoming().serverUpdatedAt == request.time;
       allow delete: if false;
@@ -697,8 +780,6 @@ service cloud.firestore {
         && incoming().serverUpdatedAt == request.time;
 
       allow update: if isSignedIn() && existing().get('assignedRiderUid', '') != ''
-        && (existing().buyerUid == request.auth.uid ||
-            (existing().assignedRiderUid == request.auth.uid && isApprovedRider()))
         && existing().status in ['In Chat & Price Negotiation', 'Quote Received - Action Required',
           'Deal Locked - Awaiting Bank Deposit', 'Deal Done - Awaiting Payment',
           'Payment SS Uploaded - Pending Admin Verification', 'Payment Under Admin Review',
@@ -706,6 +787,8 @@ service cloud.firestore {
           'Purchased & In Transit via GENX', 'Payment Rejected by Admin']
         && incoming().diff(existing()).affectedKeys().hasOnly(['chatMessages', 'serverUpdatedAt'])
         && incoming().serverUpdatedAt == request.time
+        && (existing().buyerUid == request.auth.uid ||
+            (existing().assignedRiderUid == request.auth.uid && isApprovedRider()))
         && incoming().chatMessages is list && incoming().chatMessages.size() > 0
         && incoming().chatMessages.size() <= 150
         && incoming().chatMessages == (existing().get('chatMessages', []).size() == 150
@@ -713,6 +796,9 @@ service cloud.firestore {
           [incoming().chatMessages[incoming().chatMessages.size() - 1]])
         && incoming().chatMessages[incoming().chatMessages.size() - 1].senderRole ==
           (existing().buyerUid == request.auth.uid ? 'buyer' : 'rider');
+
+      allow update: if isValidId(orderId) && isSignedIn() &&
+        (isWithdrawalRequest() || isAdminMarkWithdrawalPaidAction() || isRiderClaimAction());
 
       allow update: if isValidId(orderId) && isSignedIn() && isRiderPriceLockAction();
 
@@ -723,13 +809,10 @@ service cloud.firestore {
       allow update: if isValidId(orderId) && isAdminPaymentReviewAction();
       allow update: if isValidId(orderId) && isSignedIn() && (isRiderPurchaseStep() || isAdminVendorTransfer() ||
         (incoming().serverUpdatedAt == request.time && isBuyerConfirmDeliveryAction()));
-      allow update: if isValidId(orderId) && isAdmin() && existing().status == 'Submitted to PakWay House'
+      allow update: if isValidId(orderId) && existing().status == 'Submitted to PakWay House'
         && incoming().status == 'Purchased & In Transit via GENX' && incoming().serverUpdatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dispatchedAt', 'serverUpdatedAt']);
-
-
-      allow update: if isValidId(orderId) && isSignedIn() &&
-        (isRiderClaimAction() || isWithdrawalRequest());
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dispatchedAt', 'serverUpdatedAt'])
+        && isAdmin();
 
       allow update: if isValidId(orderId)
         && isSignedIn()
@@ -755,6 +838,55 @@ service cloud.firestore {
         );
 
       allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // Rider Payout Withdrawal Requests
+    match /riderWithdrawals/{withdrawalId} {
+      allow get: if isValidId(withdrawalId) && isSignedIn() && (
+        (resource != null && existing().riderUid == request.auth.uid) ||
+        isAdmin() ||
+        (resource == null &&
+          get(/databases/$(database)/documents/orders/$(withdrawalId)).data.get('assignedRiderUid', '') == request.auth.uid &&
+          isApprovedRider())
+      );
+      allow list: if isSignedIn() && (
+        isAdminEmail() || resource.data.riderUid == request.auth.uid
+      );
+      allow create: if isValidId(withdrawalId)
+        && isSignedIn()
+        && incoming().keys().hasAll([
+          'id', 'orderId', 'riderUid', 'riderName', 'buyerName', 'title', 'targetMarket',
+          'payoutAccount', 'grossCents', 'feeCents', 'netCents', 'status',
+          'requestedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'id', 'orderId', 'riderUid', 'riderName', 'buyerName', 'title', 'targetMarket',
+          'payoutAccount', 'grossCents', 'feeCents', 'netCents', 'status',
+          'requestedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && incoming().id == withdrawalId
+        && incoming().orderId == withdrawalId
+        && incoming().riderUid == request.auth.uid
+        && incoming().status == 'Requested'
+        && isValidPayoutAccount(incoming().payoutAccount)
+        && incoming().grossCents is int && incoming().grossCents > 0
+        && incoming().feeCents == math.round(incoming().grossCents / 20.0)
+        && incoming().netCents == incoming().grossCents - incoming().feeCents
+        && incoming().requestedAt == request.time
+        && incoming().serverCreatedAt == request.time
+        && incoming().serverUpdatedAt == request.time
+        && isApprovedRider()
+        && getAfter(/databases/$(database)/documents/orders/$(withdrawalId)).data.get('assignedRiderUid', '') == request.auth.uid
+        && getAfter(/databases/$(database)/documents/orders/$(withdrawalId)).data.withdrawal.status == 'Requested';
+      allow update: if isValidId(withdrawalId)
+        && existing().status == 'Requested'
+        && incoming().status == 'Paid'
+        && incoming().paidBy == request.auth.uid
+        && incoming().paidAt == request.time
+        && incoming().serverUpdatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidAt', 'paidBy', 'serverUpdatedAt'])
+        && isAdmin();
+      allow delete: if false;
     }
 
     // User Sign-In / Sign-Out and Platform Activity Audit Logs

@@ -6,6 +6,65 @@ export function orderCustomerName(order: Pick<SourcingOrder, 'buyerName'>): stri
   return name && !name.includes('@') ? name : 'Customer';
 }
 
+export function sanitizeSafeHttpUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 500) return undefined;
+  const withScheme = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : /^[a-z0-9-]+(\.[a-z0-9-]+)+([/:?#].*)?$/i.test(trimmed)
+      ? `https://${trimmed}`
+      : '';
+  if (!withScheme) return undefined;
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href.slice(0, 500);
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function formatCleanDeliveryAddress(order: Pick<SourcingOrder, 'deliveryDetails' | 'destinationAddress' | 'buyerName'>): string {
+  const details = order.deliveryDetails;
+  if (details && (details.streetAddress || details.city || details.country)) {
+    const parts: string[] = [];
+    const pushUnique = (raw?: string) => {
+      const val = typeof raw === 'string' ? raw.trim() : '';
+      if (!val) return;
+      const normalized = val.toLowerCase();
+      if (parts.some((p) => p.toLowerCase() === normalized || p.toLowerCase().includes(normalized))) return;
+      parts.push(val);
+    };
+    pushUnique(details.streetAddress);
+    if (details.aptSuite) pushUnique(details.aptSuite);
+    pushUnique(details.city);
+    pushUnique(details.stateProvince);
+    pushUnique(details.postalCode);
+    pushUnique(details.country);
+    const addressLine = parts.join(', ');
+    const phone = details.phone?.trim() ? ` (${details.phone.trim()})` : '';
+    return addressLine ? `${addressLine}${phone}` : 'Verified delivery address';
+  }
+  const raw = typeof order.destinationAddress === 'string' ? order.destinationAddress.trim() : '';
+  if (!raw || raw === 'Private') return 'Verified private delivery address';
+  const segments = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const buyerName = orderCustomerName(order).toLowerCase();
+  const deduped: string[] = [];
+  for (const seg of segments) {
+    const lower = seg.toLowerCase();
+    if (buyerName && buyerName !== 'customer' && lower === buyerName && deduped.length === 0) continue;
+    if (deduped.some((existing) => existing.toLowerCase() === lower || existing.toLowerCase().includes(lower))) continue;
+    deduped.push(seg);
+  }
+  return deduped.join(', ') || raw;
+}
+
 function asPrice(value: unknown): number | undefined {
   if (value === null || value === undefined || value === '') return undefined;
   const price = Number(value);
@@ -52,6 +111,7 @@ export function getSourceRequestItems(order: SourcingOrder): SourcingProductItem
         productType: savedItem.productType || describedItem?.productType || 'Custom Sourcing Item',
         title: savedItem.title || describedItem?.title || order.title,
         details: savedItem.details || describedItem?.details || order.description,
+        productUrl: sanitizeSafeHttpUrl(savedItem.productUrl) || (savedItems.length === 1 ? sanitizeSafeHttpUrl(order.refLinkOrImage) : undefined),
         targetMarket: savedItem.targetMarket || describedItem?.targetMarket || order.targetMarket || 'Lahore',
         quantity: Number(savedItem.quantity) > 0
           ? Number(savedItem.quantity)
@@ -83,6 +143,7 @@ export function getSourceRequestItems(order: SourcingOrder): SourcingProductItem
     productType: typeMatch?.[1] || 'Custom Sourcing Item',
     title: title.replace(/\s*\([^)]+\)$/, '').trim() || title,
     details: order.description || '',
+    productUrl: sanitizeSafeHttpUrl(order.refLinkOrImage),
     targetMarket: order.targetMarket || 'Lahore',
     quantity: order.quantity || 1,
     priceKnown: topLevelPrice !== undefined,

@@ -33,7 +33,9 @@ export async function confirmVendorTransfer(shown: SourcingOrder) {
   await runTransaction(db, async tx => {
     const order = (await tx.get(ref)).data() as SourcingOrder | undefined;
     if (order?.status === 'Product Funds Confirmed') return;
-    if (order?.status !== 'Vendor Details Sent to Admin') throw new Error('Wait for the rider to send the vendor details and proof.');
+    if (order?.status !== 'Vendor Details Sent to Admin' && order?.status !== 'Vendor Receipt Uploaded') {
+      throw new Error('Wait for the rider to send the vendor details and proof.');
+    }
     if (order.productAmountUSD !== shown.productAmountUSD || order.assignedRiderUid !== shown.assignedRiderUid) {
       throw new Error('The order details changed. Reopen it before confirming the transfer.');
     }

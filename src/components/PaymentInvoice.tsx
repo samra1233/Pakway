@@ -15,7 +15,7 @@ export function PaymentInvoice({ order }: { order: SourcingOrder }) {
   return (
     <section
       aria-label="Invoice summary"
-      className="relative isolate flex min-w-0 flex-col overflow-hidden rounded-[1.65rem] bg-[linear-gradient(145deg,#064d45_0%,#073c38_45%,#052b2c_100%)] px-5 py-6 text-white sm:p-7"
+      className="relative isolate flex min-w-0 flex-col overflow-hidden rounded-3xl bg-[linear-gradient(145deg,#064d45_0%,#073c38_45%,#052b2c_100%)] px-5 py-6 text-white shadow-xl ring-1 ring-emerald-300/20 sm:p-7"
     >
       <svg aria-hidden="true" className="pointer-events-none absolute -right-16 -top-28 -z-10 size-80 text-emerald-200/15" viewBox="0 0 320 320" fill="none">
         {Array.from({length: 13}, (_, index) => (

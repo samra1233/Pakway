@@ -127,6 +127,57 @@
         "serverUpdatedAt"
       ]
     },
+    "PakwayHouseSetting": {
+      "title": "PakwayHouseSetting",
+      "description": "Admin-configured PakWay House handover address displayed to Riders.",
+      "type": "object",
+      "properties": {
+        "hubName": {
+          "type": "string",
+          "description": "PakWay House hub title or location label.",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "streetAddress": {
+          "type": "string",
+          "description": "Full street address for rider parcel handover.",
+          "minLength": 2,
+          "maxLength": 300
+        },
+        "city": {
+          "type": "string",
+          "description": "City name.",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "contactPhone": {
+          "type": "string",
+          "description": "Optional hub contact phone number.",
+          "maxLength": 40
+        },
+        "instructions": {
+          "type": "string",
+          "description": "Optional rider handover instructions.",
+          "maxLength": 400
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Display timestamp label.",
+          "maxLength": 80
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated update timestamp."
+        }
+      },
+      "required": [
+        "hubName",
+        "streetAddress",
+        "city",
+        "serverUpdatedAt"
+      ]
+    },
     "UserPublic": {
       "title": "UserPublic",
       "description": "Public-safe user profile without PII.",
@@ -301,6 +352,10 @@
           "description": "Driving license file name.",
           "maxLength": 200
         },
+        "payoutAccount": {
+          "type": "object",
+          "description": "Rider bank payout details (method, accountTitle, accountNumber, bankName)."
+        },
         "serverUpdatedAt": {
           "type": "string",
           "format": "date-time",
@@ -308,6 +363,83 @@
         }
       },
       "required": ["uid", "serverUpdatedAt"]
+    },
+    "RiderWithdrawalRequest": {
+      "title": "RiderWithdrawalRequest",
+      "description": "Rider service fee payout withdrawal request linked to a completed sourcing order and bank account.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128
+        },
+        "riderUid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128
+        },
+        "riderName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "buyerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "targetMarket": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "payoutAccount": {
+          "type": "object",
+          "description": "Bank payout account snapshot."
+        },
+        "grossCents": {
+          "type": "number"
+        },
+        "feeCents": {
+          "type": "number"
+        },
+        "netCents": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Requested", "Paid"]
+        },
+        "requestedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "paidAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "paidBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "serverCreatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "serverUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "orderId", "riderUid", "payoutAccount", "grossCents", "feeCents", "netCents", "status", "serverCreatedAt", "serverUpdatedAt"]
     },
     "SourcingOrder": {
       "title": "SourcingOrder",
@@ -601,6 +733,12 @@
         "$ref": "#/entities/AdminMember"
       },
       "description": "Verified administrator role documents."
+    },
+    "/riderWithdrawals/{withdrawalId}": {
+      "schema": {
+        "$ref": "#/entities/RiderWithdrawalRequest"
+      },
+      "description": "Rider payout withdrawal requests with bank details and settlement status."
     }
   }
 }
